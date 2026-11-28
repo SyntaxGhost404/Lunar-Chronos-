@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0e0f0d">
+  <meta name="description" content="Observe the Moon with NASA imagery, local rise and set times, and a lunar phase calendar.">
+  <title>Lunar Chronos | Observatory</title>
+  <link rel="icon" href="./assets/mark.svg" type="image/svg+xml">
+  <link rel="preload" href="./assets/fonts/geist-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="./src/styles.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to observation</a>
+  <header class="mast">
+    <div class="mast-inner">
+      <a class="brand" href="#observatory" aria-label="Lunar Chronos observatory"><img src="./assets/mark.svg" width="39" height="39" alt=""><span>Lunar Chronos</span></a>
+      <nav class="navigation" aria-label="Main navigation">
+        <a href="#observatory" class="nav-link" data-page="observatory" aria-current="page"><span data-icon="scope"></span><span>Observatory</span></a>
+        <a href="#calendar" class="nav-link" data-page="calendar"><span data-icon="calendar"></span><span>Phase calendar</span></a>
+      </nav>
+      <button class="location-button" data-action="location" aria-haspopup="dialog" title="Change observing location">
+        <span class="location-pin" data-icon="pin"></span>
+        <span class="location-label"><span id="location-kind">Reference location</span><strong id="location-name">Greenwich</strong></span>
+        <span class="location-chevron" data-icon="down"></span>
+      </button>
+    </div>
+  </header>
+  <main id="main" tabindex="-1">
+    <section id="observatory-page" aria-labelledby="observatory-title">
+      <div class="page-heading">
+        <div class="page-name"><div class="title-line"><h1 id="observatory-title">Observatory</h1><button class="mode-tag" data-action="live" id="mode-tag" title="Follow the current time"><span class="status-light"></span><span id="mode-tag-label">Live</span></button></div><p id="selected-date" class="date-line"></p></div>
+        <div class="time-controls" aria-label="Observation time">
+          <button class="icon-button time-step" data-action="prev-hour" aria-label="Previous hour" title="Previous hour"><span data-icon="left"></span></button>
+          <button class="clock-button" data-action="time" aria-haspopup="dialog" title="Choose observation date and time"><span data-icon="clock"></span><span id="clock">Local time</span><span class="zone" id="clock-zone"></span></button>
+          <button class="icon-button time-step" data-action="next-hour" aria-label="Next hour" title="Next hour"><span data-icon="right"></span></button>
+        </div>
+      </div>
+      <div class="dashboard">
+        <article class="stage panel" id="main-stage" aria-label="Lunar imagery"></article>
+        <section class="phase-panel panel" aria-labelledby="current-phase">
+          <div class="eyebrow"><i></i> Lunar phase</div>
+          <h2 id="current-phase"></h2>
+          <div class="illumination"><div class="illum-row"><span><span data-icon="half"></span> Illumination</span><strong id="ill-value"></strong></div><div class="illum-track" aria-hidden="true"><div id="ill-bar"></div></div></div>
+          <dl class="phase-metrics">
+            <div><dt><span data-icon="age"></span>Lunar age</dt><dd id="lunar-age"></dd></div>
+            <div><dt><span data-icon="distance"></span>Earth distance</dt><dd id="lunar-distance"></dd></div>
+          </dl>
+        </section>
+        <section class="sky-panel panel" aria-labelledby="sky-title">
+          <div class="section-head"><h2 id="sky-title">Local sky</h2><span class="horizon-state" id="horizon-state"></span></div>
+          <div id="chart-wrap" class="chart-wrap"></div>
+          <dl class="sky-events" id="sky-events"></dl>
+        </section>
+        <section class="upcoming-panel panel" aria-labelledby="next-title">
+          <div class="section-head"><h2 id="next-title">Upcoming phases</h2><a href="#calendar" class="small-icon" aria-label="Open phase calendar" title="Open phase calendar"><span data-icon="calendar"></span></a></div>
+          <div id="phase-list" class="phase-list"></div>
+        </section>
+      </div>
+    </section>
+    <section id="calendar-page" hidden aria-labelledby="calendar-title">
+      <div class="page-heading"><div class="page-name"><h1 id="calendar-title">Phase calendar</h1><p id="calendar-location" class="date-line"></p></div></div>
+      <div class="calendar-layout"><section class="month-card panel" aria-label="Month calendar">
+        <div class="month-head"><h2 id="month-label"></h2><div class="month-actions"><button class="quiet-button" data-action="calendar-today">Today</button><button class="icon-button" data-action="prev-month" title="Previous month" aria-label="Previous month"><span data-icon="left"></span></button><button class="icon-button" data-action="next-month" title="Next month" aria-label="Next month"><span data-icon="right"></span></button></div></div>
+        <div class="weekdays" aria-hidden="true"><span>Mon</span><span>Tue</span><span>Wed</span><span>Thu</span><span>Fri</span><span>Sat</span><span>Sun</span></div>
+        <div class="month-days" id="month-days" role="group" aria-labelledby="month-label"></div>
+      </section><section class="calendar-detail panel" id="calendar-detail" aria-label="Selected calendar day"></section></div>
+    </section>
+    <footer><span class="footer-credit"><span data-icon="orbit"></span>NASA Scientific Visualization Studio</span><button class="footer-link" data-action="sources" aria-haspopup="dialog"><span data-icon="info"></span>Data sources</button></footer>
+  </main>
+  <dialog id="sheet" aria-labelledby="sheet-title"></dialog>
+  <dialog id="expanded" aria-label="Expanded lunar view"></dialog>
+  <p class="sr-only" role="status" id="announcer"></p>
+  <noscript><p>This observatory needs JavaScript to calculate the Moon’s position. Enable JavaScript and reload.</p></noscript>
+  <script type="module" src="./src/app.js"></script>
+</body>
+</html>
