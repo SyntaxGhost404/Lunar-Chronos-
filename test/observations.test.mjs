@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { daySky, localDateKey, localInstant, lunarSnapshot, monthPhases, nextPhases } from '../dist/src/astronomy.js';
-import { locationFromCoordinates, nearbyCity, offlineCities, requestDeviceLocation } from '../dist/src/location.js';
+import { GREENWICH, locationFromCoordinates, nearbyCity, offlineCities, requestDeviceLocation } from '../dist/src/location.js';
+import { distanceReading } from '../dist/src/observation.js';
 import { getPreviewFrame, imageTimeKey, loadMoonFrame } from '../dist/src/imagery.js';
 
 test('civil days and lunar events remain in the observing zone across clock changes', () => {
@@ -85,6 +86,22 @@ test('a slow precise fix falls back to a network position, and a refusal is fina
   assert.equal(nearbyCity(51.48, -0.0015), 'Greenwich');
   assert.equal(nearbyCity(35.68, 139.77), 'Tokyo');
   assert.equal(nearbyCity(0, -30), null);
+});
+
+test('distance is measured from the visitor when a location is known', () => {
+  const t = new Date('2026-11-29T00:00:00Z');
+  const dhaka = offlineCities('Dhaka')[0];
+  const sky = lunarSnapshot(t, dhaka);
+  const own = distanceReading(sky, dhaka);
+  assert.equal(own.label, 'Distance from you');
+  assert.equal(own.km, sky.observerDistance);
+  // The Moon stands 63° above Dhaka, so the visitor is about 5,700 km nearer than Earth's centre.
+  // JPL Horizons gives 5,710 km for this instant.
+  assert.ok(Math.abs(sky.distance - sky.observerDistance - 5710) < 25);
+  const reference = distanceReading(lunarSnapshot(t, GREENWICH), GREENWICH);
+  assert.equal(reference.label, 'Earth distance');
+  assert.equal(reference.km, lunarSnapshot(t, GREENWICH).distance);
+  assert.equal(distanceReading(lunarSnapshot(t, null), null).label, 'Earth distance');
 });
 
 test('a cancelled request cannot publish an image after time navigation', async () => {

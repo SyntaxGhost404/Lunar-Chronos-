@@ -134,7 +134,7 @@ function updateObservation(force = false) {
   byId('mode-tag').classList.toggle('review',!state.live);
   byId('mode-tag-label').textContent = state.live ? 'Live' : 'Go live';
   byId('mode-tag').title = state.live ? 'Following the current time' : 'Return to the current time';
-  updatePhase(state.snapshot);
+  updatePhase(state.snapshot,location);
   updateSky(date,location,state.snapshot,daySky(date,location),state.live);
   if (force || !state.phases.length || +state.phases[0].time <= +date) {
     state.phases = nextPhases(date);

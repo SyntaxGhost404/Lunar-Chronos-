@@ -40,12 +40,21 @@ export function updateStage(stage, state) {
   stamp.title = fetching && frame.kind === 'reference' ? 'Loading the hourly image. View frame details.' : 'Image source and frame time';
 }
 
-export function updatePhase(snapshot) {
+/** From the visitor's location to the Moon's centre when a location is known.
+ *  The Greenwich reference falls back to the distance between the centres of Earth and the Moon. */
+export function distanceReading(snapshot, location) {
+  const own = Boolean(location) && location.source !== 'reference' && Number.isFinite(snapshot.observerDistance);
+  return { own, label: own ? 'Distance from you' : 'Earth distance', km: own ? snapshot.observerDistance : snapshot.distance };
+}
+
+export function updatePhase(snapshot, location) {
   byId('current-phase').innerHTML = snapshot.phase.split(' ').map(word => '<span>' + esc(word) + '</span>').join(' ');
   byId('ill-value').textContent = snapshot.illumination.toFixed(1) + '%';
   byId('ill-bar').style.width = snapshot.illumination + '%';
   byId('lunar-age').innerHTML = snapshot.age.toFixed(1) + ' <span class="unit">days</span>';
-  byId('lunar-distance').innerHTML = Math.round(snapshot.distance).toLocaleString('en-US') + ' <span class="unit">km</span>';
+  const distance = distanceReading(snapshot, location);
+  byId('distance-label').textContent = distance.label;
+  byId('lunar-distance').innerHTML = Math.round(distance.km).toLocaleString('en-US') + ' <span class="unit">km</span>';
 }
 
 export function upcoming(phases, zone) {

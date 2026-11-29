@@ -149,7 +149,7 @@ export class Sheets {
     const item = (url,name,copy,extra = '') => '<div class="source-item">' + link(url,name) + '<p>' + copy + '</p>' + extra + '</div>';
     this.shell('sources','Data sources',
       item('https://svs.gsfc.nasa.gov/gallery/moonphase/','NASA Dial-A-Moon','NASA’s Scientific Visualization Studio renders the Moon hourly using Lunar Reconnaissance Orbiter data. Local horizon rotates the frame to your observing position.') +
-      item('https://github.com/cosinekitty/astronomy','Astronomy Engine','Lunar phase, illumination, distance and sky position are calculated on your device. Rise and set assume a clear, level horizon. Distance is measured between the centres of Earth and the Moon.') +
+      item('https://github.com/cosinekitty/astronomy','Astronomy Engine','Lunar phase, illumination, distance and sky position are calculated on your device. Rise and set assume a clear, level horizon. Distance is measured from your observing location to the centre of the Moon. For the reference location it is measured between the centres of Earth and the Moon.') +
       item('https://open-meteo.com/en/docs/geocoding-api','Open-Meteo','City search uses GeoNames place data. Only the search text is sent. Your observing location is saved on this device.','<p class="source-mini">' + link('https://www.geonames.org/','GeoNames') + ' · ' + link('https://creativecommons.org/licenses/by/4.0/','CC BY 4.0') + '</p>'));
   }
 
