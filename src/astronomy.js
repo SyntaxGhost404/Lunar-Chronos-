@@ -1,7 +1,8 @@
 import {
-  Equator, Horizon, Illumination, KM_PER_AU, MoonPhase, NextMoonQuarter,
-  Observer, SearchHourAngle, SearchMoonPhase, SearchMoonQuarter, SearchRiseSet,
-  SiderealTime
+  AngleBetween, Equator, GeoVector, Horizon, Illumination, KM_PER_AU, Libration, MoonPhase,
+  NextLunarApsis, NextLunarEclipse, NextMoonQuarter, Observer, SearchHourAngle,
+  SearchLocalSolarEclipse, SearchLunarApsis, SearchLunarEclipse, SearchMoonPhase,
+  SearchMoonQuarter, SearchRiseSet, SiderealTime
 } from '../vendor/astronomy-engine.js';
 
 const DAY = 86400000;
@@ -187,7 +188,139 @@ export function daySky(date, location) {
   if (!result.rise && !result.set) {
     result.visibility = result.points[Math.floor(segments / 2)].altitude >= 0 ? 'above' : 'below';
   }
+  result.sun = sunDay(start, end, observer);
   return remember(dayCache, cacheKey, result);
+}
+
+// Geometric altitudes, as the twilight definitions use them.
+function sunAltitude(time, observer) {
+  const eq = Equator('Sun', time, observer, true, true);
+  return Horizon(time, observer, eq.ra, eq.dec).altitude;
+}
+
+/**
+ * Sunrise, sunset and the shaded periods of the civil day. Twilight runs from sunset until the
+ * Sun is 12° below the horizon; night is below that. The day is walked in ten minute steps and
+ * every change of light is pinned to within half a minute.
+ */
+function sunDay(start, end, observer) {
+  const limitDays = (end - start) / DAY;
+  const inDay = event => event && +event >= +start && +event < +end ? event : null;
+  const rise = inDay(SearchRiseSet('Sun', observer, 1, start, limitDays)?.date);
+  const set = inDay(SearchRiseSet('Sun', observer, -1, start, limitDays)?.date);
+  const KINDS = [null, 'twilight', 'night'];
+  const light = t => { const altitude = sunAltitude(new Date(t), observer); return altitude >= -0.8333 ? 0 : altitude >= -12 ? 1 : 2; };
+  const step = 10 * 60000, periods = [];
+  let t = +start, level = light(t), from = t;
+  const close = until => { if (level) periods.push({ kind: KINDS[level], start: new Date(from), end: new Date(until) }); };
+  while (t < +end) {
+    const next = Math.min(t + step, +end), after = light(next);
+    if (after !== level) {
+      let low = t, high = next;
+      while (high - low > 30000) { const mid = (low + high) / 2; if (light(mid) === level) low = mid; else high = mid; }
+      close(high);
+      level = after;
+      from = high;
+    }
+    t = next;
+  }
+  close(+end);
+  let visibility = null;
+  if (!rise && !set) visibility = sunAltitude(new Date((+start + +end) / 2), observer) >= -0.8333 ? 'up' : 'down';
+  return { rise, set, periods, visibility };
+}
+
+/** The sub-Earth point (libration in longitude and latitude) and apparent diameter in arcminutes. */
+export function libration(date) {
+  const value = Libration(date);
+  return { lon: value.elon, lat: value.elat, diameter: value.diam_deg * 60 };
+}
+
+const eventCache = new Map();
+const PLANETS = ['Venus', 'Mars', 'Jupiter', 'Saturn'];
+
+function moonAltitude(time, observer) { return horizontal(time, observer).sky.altitude; }
+
+function topocentricSeparation(body, time, observer) {
+  const a = Equator('Moon', time, observer, true, true), b = Equator(body, time, observer, true, true);
+  const cos = Math.sin(a.dec * RAD) * Math.sin(b.dec * RAD) +
+    Math.cos(a.dec * RAD) * Math.cos(b.dec * RAD) * Math.cos((a.ra - b.ra) * 15 * RAD);
+  return Math.acos(Math.min(1, Math.max(-1, cos))) / RAD;
+}
+
+// The next eclipse within about 18 months that is at least partly visible from the observer.
+function nextEclipse(date, observer) {
+  const limit = +date + 548 * DAY;
+  let lunar = null;
+  for (let e = SearchLunarEclipse(date), n = 0; n < 6 && +e.peak.date < limit; e = NextLunarEclipse(e.peak), n++) {
+    const half = (e.sd_penum || 0) * 60000;
+    if ([-1, -0.5, 0, 0.5, 1].some(f => moonAltitude(new Date(+e.peak.date + f * half), observer) > 0)) {
+      lunar = { type: 'lunar', kind: e.kind, time: e.peak.date };
+      break;
+    }
+  }
+  const s = SearchLocalSolarEclipse(date, observer);
+  const solar = s && +s.peak.time.date < limit ? { type: 'solar', kind: s.kind, time: s.peak.time.date, obscuration: s.obscuration } : null;
+  return [lunar, solar].filter(Boolean).sort((a, b) => a.time - b.time)[0] || null;
+}
+
+// Close approaches of the Moon and a bright planet within 35 days, kept only when both can be seen
+// from the observer: the Moon at least 5° up and the Sun at least 6° below the horizon.
+function planetMeetings(date, observer) {
+  const found = [];
+  for (const body of PLANETS) {
+    let a = null, b = null;
+    for (let t = +date; t <= +date + 35 * DAY; t += 2 * HOUR) {
+      const c = { t, sep: AngleBetween(GeoVector('Moon', new Date(t), true), GeoVector(body, new Date(t), true)) };
+      if (a && b && b.sep < a.sep && b.sep <= c.sep && b.sep < 3) {
+        let best = null;
+        for (let u = b.t - 8 * HOUR; u <= b.t + 8 * HOUR; u += HOUR / 3) {
+          const time = new Date(u);
+          if (u < +date || moonAltitude(time, observer) < 5 || sunAltitude(time, observer) > -6) continue;
+          const sep = topocentricSeparation(body, time, observer);
+          if (!best || sep < best.sep) best = { time, sep };
+        }
+        if (best && best.sep < 4) found.push({ type: 'planet', body, time: best.time, separation: best.sep });
+      }
+      a = b; b = c;
+    }
+  }
+  return found.sort((x, y) => x.time - y.time);
+}
+
+function perigees(date) {
+  const list = [];
+  let apsis = SearchLunarApsis(date);
+  for (let i = 0; i < 4 && +apsis.time.date < +date + 45 * DAY; i++, apsis = NextLunarApsis(apsis)) {
+    if (apsis.kind === 0) list.push({ time: apsis.time.date, distance: apsis.dist_km });
+  }
+  return list;
+}
+
+/**
+ * Upcoming events for the observer: the next visible eclipses, visible Moon and planet meetings,
+ * and perigees for marking full moons. Computed once per observer and civil day, from midnight.
+ */
+export function skyEvents(date, location) {
+  const observer = observerFor(location);
+  const zone = location?.timeZone || 'UTC';
+  const key = [localDateKey(date, zone), observer?.latitude, observer?.longitude].join('/');
+  if (eventCache.has(key)) return eventCache.get(key);
+  const start = localInstant(localDateKey(date, zone), 0, 0, zone);
+  const eclipses = [];
+  if (observer) {
+    const first = nextEclipse(start, observer);
+    if (first) eclipses.push(first);
+    // On the day of an eclipse the following one is ready for when the first has passed.
+    const later = first && +first.time < +start + 26 * HOUR ? nextEclipse(new Date(+first.time + HOUR), observer) : null;
+    if (later) eclipses.push(later);
+  }
+  const result = {
+    eclipses,
+    meetings: observer ? planetMeetings(start, observer) : [],
+    perigees: perigees(start),
+  };
+  return remember(eventCache, key, result);
 }
 
 function phaseEvent(quarter) {

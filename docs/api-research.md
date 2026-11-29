@@ -20,6 +20,8 @@ The site answers what the Moon looks like and where it is in your sky. The best 
 
 Already done: the phase panel shows the distance from your location to the Moon whenever a location is known, and the centre-to-centre distance only for the Greenwich reference (section 3).
 
+Implemented on 29 November 2026, data only, with no new image or video feeds: hourly cloud cover (5.1), NASA's hourly values through the Worker (5.3, without crater labels), eclipses, planet meetings and the full moon near perigee as seen from your location (5.5), tides (5.9), asteroid flybys and the Deep Space Network (5.10), and the NOAA aurora chance (section 4). Sunset and twilight now shade the altitude chart. The infrared views, crater labels and spacecraft overlays are imagery and stay out, so NASA's Moon remains the only picture.
+
 ### Ranked for personal use
 
 | # | Addition | Source | Path | Key | Effort |

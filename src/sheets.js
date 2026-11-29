@@ -1,5 +1,5 @@
 import { formatCoordinates, locationFromCoordinates, offlineCities, searchCities } from './location.js';
-import { localDateKey, localInstant } from './astronomy.js';
+import { libration, localDateKey, localInstant } from './astronomy.js';
 import { byId, escapeHTML as esc, fullDate, timeText, zoneName } from './format.js';
 import { icon } from './graphics.js';
 
@@ -149,7 +149,12 @@ export class Sheets {
     const item = (url,name,copy,extra = '') => '<div class="source-item">' + link(url,name) + '<p>' + copy + '</p>' + extra + '</div>';
     this.shell('sources','Data sources',
       item('https://svs.gsfc.nasa.gov/gallery/moonphase/','NASA Dial-A-Moon','NASA’s Scientific Visualization Studio renders the Moon hourly using Lunar Reconnaissance Orbiter data. Local horizon rotates the frame to your observing position.') +
-      item('https://github.com/cosinekitty/astronomy','Astronomy Engine','Lunar phase, illumination, distance and sky position are calculated on your device. Rise and set assume a clear, level horizon. Distance is measured from your observing location to the centre of the Moon. For the reference location it is measured between the centres of Earth and the Moon.') +
+      item('https://svs.gsfc.nasa.gov/help/#dial-a-moon-api','NASA Dial-A-Moon data','NASA’s distance, apparent size and libration for each hour, read through this site. NASA’s distance refines the distance shown on the dashboard.') +
+      item('https://github.com/cosinekitty/astronomy','Astronomy Engine','Phase, illumination, sky position, sunset, twilight, eclipses and planet meetings are calculated on your device. Rise and set assume a clear, level horizon. Distance is measured from your observing location to the centre of the Moon. For the reference location it is measured between the centres of Earth and the Moon.') +
+      item('https://ssd-api.jpl.nasa.gov/doc/cad.html','NASA JPL close approaches','Asteroids passing within about 19 lunar distances of Earth in the next 60 days, read through this site.') +
+      item('https://eyes.nasa.gov/dsn/dsn.html','NASA Deep Space Network','Live contacts between Earth antennas and spacecraft at the Moon.') +
+      item('https://open-meteo.com/en/docs','Open-Meteo forecast and marine','Cloud cover and sea level for your location. Coordinates are rounded to about 1 km. Tides are a model and are not for navigation.') +
+      item('https://www.swpc.noaa.gov/products/aurora-30-minute-forecast','NOAA Space Weather Prediction Center','Aurora chance for the next hour, checked only at latitudes where aurora can be seen.') +
       item('https://open-meteo.com/en/docs/geocoding-api','Open-Meteo','City search uses GeoNames place data. Only the search text is sent. Your observing location is saved on this device.','<p class="source-mini">' + link('https://www.geonames.org/','GeoNames') + ' · ' + link('https://creativecommons.org/licenses/by/4.0/','CC BY 4.0') + '</p>'));
   }
 
@@ -162,7 +167,16 @@ export class Sheets {
     const status = exact ? '' : frameError || (fetching ? 'Loading the image for your selected hour.' : 'The image for this hour is unavailable.');
     const outsideArchive = date.getUTCFullYear() < 2011;
     const retry = exact ? '' : outsideArchive ? '<button class="secondary-button full-width" data-action="time">' + icon('calendar') + 'Choose another date</button>' : '<button class="secondary-button full-width" data-action="retry-image"' + (fetching ? ' disabled' : '') + '>' + icon('retry') + 'Retry hourly image</button>';
-    this.shell('frame','Lunar image','<p class="sheet-sub">' + detail + '</p><dl class="frame-facts"><dt>Selected time</dt><dd>' + dateAt(date,location.timeZone) + '</dd><dt>Image time</dt><dd>' + dateAt(frame.time,'UTC') + '</dd></dl>' +
+    // NASA's values for the selected hour when available; otherwise the same quantities from the device.
+    const nasa = this.state.nasa;
+    const view = nasa ? { lon: nasa.subEarth.lon, lat: nasa.subEarth.lat, diameter: nasa.diameter / 60 } : libration(date);
+    const centre = nasa ? nasa.distance : this.state.snapshot?.distance;
+    const east = v => Math.abs(v).toFixed(1) + '° ' + (v < 0 ? 'W' : 'E'), north = v => Math.abs(v).toFixed(1) + '° ' + (v < 0 ? 'S' : 'N');
+    const geometry = Number.isFinite(view.lon) && Number.isFinite(view.diameter) ?
+      '<dl class="frame-facts"><dt>Apparent size</dt><dd>' + view.diameter.toFixed(1) + '′</dd><dt>Libration</dt><dd>' + east(view.lon) + ', ' + north(view.lat) + '</dd>' +
+      (Number.isFinite(centre) ? '<dt>Distance, centre to centre</dt><dd>' + Math.round(centre).toLocaleString('en-US') + ' km</dd>' : '') + '</dl>' +
+      '<p class="sheet-note geometry-note">' + (nasa ? 'From NASA for ' + esc(timeText(new Date(nasa.time + 'Z'),'UTC')) + ' UTC.' : 'Calculated on your device.') + '</p>' : '';
+    this.shell('frame','Lunar image','<p class="sheet-sub">' + detail + '</p><dl class="frame-facts"><dt>Selected time</dt><dd>' + dateAt(date,location.timeZone) + '</dd><dt>Image time</dt><dd>' + dateAt(frame.time,'UTC') + '</dd></dl>' + geometry +
       '<div class="source-item">' + link(frame.sourceUrl || 'https://svs.gsfc.nasa.gov/gallery/moonphase/',frame.source) + '<p>NASA frame ' + Number(frame.frameNumber) + '.</p></div>' +
       (status ? '<p class="message image-message" role="status">' + esc(status) + '</p>' : '') + retry);
   }

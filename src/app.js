@@ -1,9 +1,12 @@
-import { daySky, localDateKey, lunarSnapshot, nextPhases } from './astronomy.js';
+import { daySky, localDateKey, lunarSnapshot, nextPhases, skyEvents } from './astronomy.js';
 import { GREENWICH, clearLocation, loadLocation, requestDeviceLocation, saveLocation } from './location.js';
 import { getPreviewFrame, imageTimeKey, loadMoonFrame } from './imagery.js';
 import { byId, announce, fullDate, readPref, timeText, writePref, zoneName } from './format.js';
 import { fillIcons } from './graphics.js';
-import { stageMarkup, updateStage, updatePhase, updateSky, upcoming } from './observation.js';
+import { stageMarkup, updateStage, updatePhase, updateSky, updateConditions, updateLiveLink, upcoming, upcomingRows } from './observation.js';
+import { loadClouds, loadTides } from './conditions.js';
+import { loadAurora } from './space-weather.js';
+import { loadDeepSpaceLink, loadFlybys, nasaHour } from './nasa.js';
 import { PhaseCalendar } from './calendar.js';
 import { Sheets } from './sheets.js';
 import { attachHourSwipe, expandedGestures } from './gestures.js';
@@ -13,9 +16,12 @@ const stored = loadLocation();
 const state = {
   date:new Date(), live:true, location:stored || GREENWICH, geoStatus:stored?.source === 'device' ? 'saved' : 'idle',
   geoError:'', geoErrorCode:'', orientation:readPref('orientation','local') === 'north' ? 'north' : 'local', page:'observatory',
-  snapshot:null, phases:[], frame:null, frameKey:null, fetching:false, frameError:''
+  snapshot:null, phases:[], frame:null, frameKey:null, fetching:false, frameError:'',
+  conditions:{}, events:null, flybys:[], nasa:null, nasaCorrection:0, link:null
 };
 let geoController, imageController, minuteKey, clockZoneKey, ticker, hiddenAt = null, openZoom = null;
+let conditionsKey = null, conditionsController = null, conditionsTimer = 0, eventsKey = null, nasaKey = null, upcomingSignature = '';
+let auroraKey = null, auroraAt = 0, linkAt = 0, flybysAt = 0;
 const mainStage = byId('main-stage'), expanded = byId('expanded');
 const calendar = new PhaseCalendar();
 const sheets = new Sheets(state,{ setLocation,setTime });
@@ -64,6 +70,7 @@ async function locate(explicit = false) {
     if (controller.signal.aborted) return;
     state.geoStatus = 'failed'; state.geoError = error.message; state.geoErrorCode = error.code || '';
     updateLocationLabel(); sheets.geoMessage();
+    if (state.location.source === 'reference') updateObservation(true);
     if (explicit) announce(error.message);
   }
 }
@@ -123,6 +130,101 @@ async function refreshFrame(force = false) {
   }
 }
 
+// A first device fix is on its way, so the reference location is about to be replaced.
+const awaitingFix = () => state.geoStatus === 'requesting' && state.location.source === 'reference';
+
+// Clouds and tides for the observing day, reloaded when the place or the civil day changes.
+// Requests wait a moment so quick changes settle, and never ask about a place about to be replaced.
+function refreshConditions(day) {
+  const place = state.location;
+  const placeKey = place.lat.toFixed(2) + '/' + place.lon.toFixed(2);
+  const key = placeKey + '/' + (+day.start);
+  if (key === conditionsKey) return;
+  const samePlace = conditionsKey?.startsWith(placeKey + '/');
+  conditionsKey = key;
+  conditionsController?.abort();
+  clearTimeout(conditionsTimer);
+  const controller = new AbortController();
+  conditionsController = controller;
+  state.conditions = samePlace ? { aurora: state.conditions.aurora } : {};
+  const settle = (name, promise) => promise.then(value => {
+    if (controller.signal.aborted || conditionsKey !== key) return;
+    state.conditions = { ...state.conditions, [name]: value };
+    updateConditions(state.date, state.conditions, state.live);
+  }, () => {});
+  conditionsTimer = setTimeout(() => {
+    if (awaitingFix()) { conditionsKey = null; return; }
+    settle('clouds', loadClouds(place, day, { signal:controller.signal }));
+    settle('tides', loadTides(place, day, { signal:controller.signal }));
+  }, 300);
+}
+
+// NASA's values for the selected hour. Their distance replaces the device model's few tens of km of error.
+function refreshNasa() {
+  const hour = Math.floor(+state.date / HOUR) * HOUR;
+  if (hour === nasaKey) return;
+  nasaKey = hour;
+  nasaHour(new Date(hour)).then(record => {
+    if (nasaKey !== hour) return;
+    const correction = record && Number.isFinite(record.distance) ? record.distance - lunarSnapshot(new Date(hour), null).distance : 0;
+    state.nasa = record;
+    state.nasaCorrection = Math.abs(correction) < 200 ? correction : 0;
+    updatePhase(state.snapshot, state.location, state.nasaCorrection);
+    if (sheets.type === 'frame') sheets.frame();
+  }, () => {});
+}
+
+function renderUpcoming() {
+  const rows = upcomingRows({ phases:state.phases, events:state.events, flybys:state.flybys, date:state.date });
+  const signature = state.location.timeZone + rows.map(row => row.kind + row.name + (+row.time) + (row.note || '')).join('|');
+  if (signature === upcomingSignature) return;
+  upcomingSignature = signature;
+  upcoming(rows, state.location.timeZone, state.date);
+}
+
+// Eclipses, planet meetings and perigees take tens of milliseconds, so they follow the first paint.
+function refreshEvents() {
+  const place = state.location;
+  const key = [place.lat.toFixed(3), place.lon.toFixed(3), localDateKey(state.date, place.timeZone)].join('/');
+  if (key === eventsKey) return;
+  if (awaitingFix()) { eventsKey = null; return; }
+  eventsKey = key;
+  const date = new Date(state.date);
+  setTimeout(() => {
+    if (eventsKey !== key) return;
+    try { state.events = skyEvents(date, place); } catch { state.events = null; }
+    renderUpcoming();
+  }, 0);
+}
+
+function refreshFlybys() {
+  if (Date.now() - flybysAt < 6 * HOUR) return;
+  flybysAt = Date.now();
+  loadFlybys().then(items => { state.flybys = items; renderUpcoming(); }, () => {});
+}
+
+// Live data describes the present: Deep Space Network contacts every 3 minutes, aurora every 10.
+function refreshLive() {
+  if (!state.live) {
+    if (state.link) { state.link = null; updateLiveLink(null); }
+    return;
+  }
+  const now = Date.now(), place = state.location;
+  if (now - linkAt > 3 * 60000) {
+    linkAt = now;
+    loadDeepSpaceLink().then(link => { if (state.live) { state.link = link; updateLiveLink(link); } }, () => {});
+  }
+  const key = place.lat.toFixed(1) + '/' + place.lon.toFixed(1);
+  if (!awaitingFix() && (key !== auroraKey || now - auroraAt > 10 * 60000)) {
+    auroraKey = key; auroraAt = now;
+    loadAurora(place).then(aurora => {
+      if (auroraKey !== key) return;
+      state.conditions = { ...state.conditions, aurora };
+      updateConditions(state.date, state.conditions, state.live);
+    }, () => {});
+  }
+}
+
 function updateObservation(force = false) {
   updateClock();
   const key = Math.floor(+state.date / 60000);
@@ -134,13 +236,17 @@ function updateObservation(force = false) {
   byId('mode-tag').classList.toggle('review',!state.live);
   byId('mode-tag-label').textContent = state.live ? 'Live' : 'Go live';
   byId('mode-tag').title = state.live ? 'Following the current time' : 'Return to the current time';
-  updatePhase(state.snapshot,location);
-  updateSky(date,location,state.snapshot,daySky(date,location),state.live);
-  if (force || !state.phases.length || +state.phases[0].time <= +date) {
-    state.phases = nextPhases(date);
-    upcoming(state.phases,location.timeZone);
-  }
+  updatePhase(state.snapshot,location,state.nasaCorrection);
+  const day = daySky(date,location);
+  refreshConditions(day);
+  updateSky(date,location,state.snapshot,day,state.live,state.conditions);
+  if (force || !state.phases.length || +state.phases[0].time <= +date) state.phases = nextPhases(date);
+  renderUpcoming();
   refreshFrame();
+  refreshNasa();
+  refreshEvents();
+  refreshFlybys();
+  refreshLive();
 }
 
 function tick() {
@@ -228,10 +334,10 @@ document.addEventListener('visibilitychange',() => {
 window.addEventListener('pageshow',event => { if (event.persisted) tick(); });
 
 updateLocationLabel();
+if (!stored || stored.source === 'reference' || stored.source === 'device') locate();
 updateObservation(true);
 route(true);
 tick();
-if (!stored || stored.source === 'reference' || stored.source === 'device') locate();
 
 // Install after the observation is interactive. Online viewing works with storage disabled.
 if ('serviceWorker' in navigator && isSecureContext && !document.documentElement.hasAttribute('data-development')) {

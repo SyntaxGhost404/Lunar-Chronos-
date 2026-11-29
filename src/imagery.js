@@ -1,4 +1,6 @@
 import { firstBundledFrame, hourlyRecords, referenceRecords } from './lunar-archive.js';
+import { within } from './net.js';
+import { nasaHour } from './nasa.js';
 
 // NASA SVS / Ernie Wright, Moon Phase and Libration, editions 5587 and 5691.
 // Bundled images and seekable clips retain the original hourly frame sequence.
@@ -10,9 +12,9 @@ const SOURCE = 'NASA Scientific Visualization Studio';
 const CACHE_KEY = 'lunar-chronos:nasa-frame:v1';
 const HOUR = 3_600_000;
 
-// NASA's annual editions. Browsers cannot read NASA's Dial-A-Moon JSON from another
-// site (its CORS header names a single unrelated origin), so frame addresses are built
-// from this list. Add each new year's edition when NASA publishes it.
+// NASA's annual editions. Frame addresses for these years are built locally. For any later
+// year the site's Worker reads NASA's Dial-A-Moon record, which browsers cannot read directly,
+// so a newly published edition works without changing this list.
 const editions = {
   2011: 3810, 2012: 3894, 2013: 4000, 2014: 4118, 2015: 4236,
   2016: 4404, 2017: 4537, 2018: 4604, 2019: 4442, 2020: 4768,
@@ -103,21 +105,6 @@ export function getPreviewFrame(date, phaseDegrees) {
 
 function aborted(signal) {
   if (signal?.aborted) throw new DOMException('Request cancelled.', 'AbortError');
-}
-
-async function within(parent, milliseconds, operation) {
-  aborted(parent);
-  const controller = new AbortController();
-  const stop = () => controller.abort();
-  const timer = setTimeout(stop, milliseconds);
-  parent?.addEventListener('abort', stop, { once: true });
-  try {
-    return await operation(controller.signal);
-  } finally {
-    clearTimeout(timer);
-    parent?.removeEventListener('abort', stop);
-    controller.abort();
-  }
 }
 
 function directImage(time, id = editions[time.getUTCFullYear()], frame = numberInYear(time)) {
@@ -218,7 +205,7 @@ async function fromNASA(time, signal) {
   aborted(signal);
   const local = bundled(time);
   if (local) return local;
-  const src = directImage(time);
+  const src = directImage(time) || (await nasaHour(time, { signal }))?.image;
   if (src) {
     try {
       // Image display works without CORS, unlike reading NASA's JSON or bitmap data.

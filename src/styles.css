@@ -126,6 +126,23 @@ h1{font-size:clamp(2.1rem,3.5vw,3.05rem);line-height:1.03;letter-spacing:-.066em
 .sky-events dt{display:flex;align-items:center;gap:7px;font-size:.785rem;color:var(--muted)}
 .sky-events dt .ico{width:15px;height:15px}
 .sky-events dd{font-size:1rem;line-height:1.3;margin-top:5px;letter-spacing:-.035em;font-variant-numeric:tabular-nums}
+.sky-extras{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));border-top:1px solid var(--line);margin-top:12px;padding-top:12px}
+.sky-extras[data-cells="4"]{grid-template-columns:repeat(4,minmax(0,1fr))}
+.sky-extras>div{padding-left:clamp(12px,2.1vw,32px);min-width:0}
+.sky-extras>div:first-child{padding-left:0}
+.sky-extras>div+div{border-left:1px solid var(--line)}
+.sky-extras dt{display:flex;align-items:center;gap:7px;font-size:.785rem;color:var(--muted);white-space:nowrap}
+.sky-extras dt .ico{width:15px;height:15px}
+.sky-extras dd{font-size:1rem;line-height:1.3;margin-top:5px;letter-spacing:-.035em;font-variant-numeric:tabular-nums}
+.cloud-strip{position:relative;height:5px;margin:7px 30px 0 0;background:#1d201b}
+.cloud-strip i{position:absolute;top:0;bottom:0}
+.cloud-strip .c1{background:#2c3027}.cloud-strip .c2{background:#43483d}.cloud-strip .c3{background:#5c6254}.cloud-strip .c4{background:#767d6c}
+.live-link{display:flex;align-items:center;gap:8px;margin-top:18px;padding-top:14px;border-top:1px solid var(--line);font-size:.8rem;line-height:1.4;color:var(--muted)}
+.live-link .ico{width:15px;height:15px;color:var(--lime)}
+.link-time{margin-left:auto;padding-left:10px;font:400 .72rem/1.4 var(--mono);color:var(--quiet);white-space:nowrap}
+.event-icon{display:grid;place-items:center;width:32px;height:32px;color:#a7ad9f}
+.event-icon .ico{width:19px;height:19px}
+.event-note{color:var(--quiet)}
 .phase-list{margin-top:8px}
 .event-row{display:grid;grid-template-columns:34px 1fr auto;align-items:center;gap:11px;width:100%;min-height:51px;text-align:left;border-bottom:1px solid var(--line)}
 .event-row:last-child{border-bottom:0}
@@ -263,6 +280,7 @@ button:active:not(:disabled){filter:brightness(.9)}
  .phase-panel .eyebrow{grid-column:1}.phase-panel h2#current-phase{grid-column:1;grid-row:2 / 4;margin:11px 0 0;font-size:2.9rem;align-self:end}
  .illumination{grid-column:2;grid-row:1 / 3;align-self:center;margin:0}
  .phase-metrics{grid-column:2;grid-row:3;margin-top:13px;padding-top:11px}
+ .live-link{grid-column:1 / -1;margin-top:14px;padding-top:12px}
  .sky-panel,.upcoming-panel{grid-column:1 / -1}
  .calendar-layout{grid-template-columns:minmax(0,1.4fr) minmax(220px,1fr);gap:10px}
  .month-card,.calendar-detail{padding:17px}
@@ -295,6 +313,8 @@ button:active:not(:disabled){filter:brightness(.9)}
  .illumination{margin:0}.phase-metrics{margin-top:17px;padding-top:14px}
  .phase-metrics dd{font-size:1.25rem}.phase-metrics>div+div{padding-left:18px}
  .calendar-layout{grid-template-columns:minmax(0,1fr)}
+ .sky-extras[data-cells="4"]{grid-template-columns:repeat(2,minmax(0,1fr));row-gap:12px}
+ .sky-extras[data-cells="4"]>div:nth-child(3){border-left:0;padding-left:0}
  .month-card{padding:15px 10px 12px}.month-head{padding:0 3px}.month-head h2{font-size:1.22rem}.month-actions{gap:3px}
  .weekdays{margin-top:17px}.day-cell{min-height:51px}.day-cell .phase-glyph{width:22px;height:22px}
  .calendar-detail{padding:18px}.calendar-detail .large-glyph{min-height:93px;margin:14px 0}.large-glyph .phase-glyph{width:72px;height:72px}
@@ -308,7 +328,7 @@ button:active:not(:disabled){filter:brightness(.9)}
  .expanded-stage .stage-bottom{flex-wrap:wrap}
  .expanded-stage .frame-capture{flex-basis:100%;justify-content:flex-end;margin-left:auto}
 }
-@media(max-width:360px){.mast-inner,main{width:calc(100% - 22px)}.brand{font-size:1.02rem}.location-label{max-width:11ch}.horizon-state,.sky-events dt,.event-date{font-size:.71rem}.stage{--disc-size:61vw}.sky-events>div{padding-left:8px}.footer-credit .ico{display:none}}
+@media(max-width:360px){.mast-inner,main{width:calc(100% - 22px)}.brand{font-size:1.02rem}.location-label{max-width:11ch}.horizon-state,.sky-events dt,.sky-extras dt,.event-date{font-size:.71rem}.stage{--disc-size:61vw}.sky-events>div,.sky-extras>div{padding-left:8px}.sky-extras>div:first-child{padding-left:0}.footer-credit .ico{display:none}}
 @media(max-height:570px) and (orientation:landscape){dialog{max-height:95dvh}.expanded-stage{min-height:91dvh;--disc-size:73dvh}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.001ms!important;transition-duration:.001ms!important;scroll-behavior:auto!important}}
 #plot-dot{position:absolute;width:8px;height:8px;transform:translate(-50%,-50%);border-radius:50%;background:var(--lime);border:1.4px solid #213018;pointer-events:none}
@@ -317,6 +337,7 @@ button:active:not(:disabled){filter:brightness(.9)}
 .frame-facts dd{font-size:.92rem}
 .frame-facts{margin-bottom:16px}
 .image-message{margin:0 0 12px}
+.geometry-note{margin:-6px 0 14px}
 .zone-field{margin-top:13px}
 
 .moon-img.turning{transition:transform .27s cubic-bezier(.2,.7,.2,1)}

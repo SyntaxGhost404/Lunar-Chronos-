@@ -1,6 +1,7 @@
 {
-	// Lunar Chronos is served as Cloudflare Workers static assets. No Worker script runs.
+	// Lunar Chronos: static files from dist/, plus a small data API under /api/*.
 	"name": "lunar-chronos",
+	"main": "worker/index.js",
 	"compatibility_date": "2026-11-28",
 	// `npx wrangler deploy` and `npx wrangler dev` build dist/ first.
 	"build": {
@@ -11,6 +12,8 @@
 		"directory": "./dist",
 		// /index.html is redirected to /. The service worker stores the page under /.
 		"html_handling": "auto-trailing-slash",
-		"not_found_handling": "none"
+		"not_found_handling": "none",
+		// Only the data API runs the Worker; every page, script and image stays a static file.
+		"run_worker_first": ["/api/*"]
 	}
 }
