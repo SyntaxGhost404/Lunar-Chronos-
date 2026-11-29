@@ -1,390 +1,316 @@
 # Lunar Chronos: API research and integration plan
 
-Prepared 29 November 2026. Every endpoint in this document was requested live on that date. Browser behaviour was checked in Chromium. "CORS" means the response carried an `Access-Control-Allow-Origin` value that a page on another origin can use. Requests came from a datacenter network, so a few government hosts that reset such connections are marked as unverified rather than down.
+Second edition, 29 November 2026, written after the move to Cloudflare Workers. Every endpoint below was requested live that day. Browser behaviour was checked in Chromium. "CORS" means the response carried an `Access-Control-Allow-Origin` value a page on another origin can use. Requests came from a datacenter network, so hosts that reset such connections are marked unverified rather than down.
 
 ## 1. Summary
 
-The app already answers "what does the Moon look like now, and where is it in my sky". The strongest additions answer the next questions a visitor has, using the same location and instant:
+The move to Workers changes what is possible. The site was a set of static files; it can now also run a small Worker script on `/api/*`. That Worker can call services that browsers cannot reach (no CORS), keep API keys secret, send the identifying headers some services require, cache upstream data in KV, and read the visitor's approximate location from Cloudflare itself. Pages and media stay static, and Cloudflare serves static requests free and without limit.
 
-1. **Can I see it from here tonight?** Hourly cloud cover from Open-Meteo, drawn under the existing altitude curve with twilight shading.
-2. **What am I looking at?** NASA's own hourly label overlay for the Dial-A-Moon frame. It names the craters along the current terminator and the Apollo sites, matched to the exact hour and libration.
-3. **What is coming up, from here?** Eclipses with local circumstances, the closest full moon, the Moon near planets, and visible ISS passes. Most of this needs no API: the astronomy library the app already ships can compute it on the device for about 7 KB more code.
+The strongest additions, in order:
 
-Three findings shape everything else:
+1. **A localized first paint.** Cloudflare attaches the visitor's approximate city, coordinates and time zone to every request (`request.cf`, all plans). The page can open near the visitor instead of at Greenwich before any permission prompt, with no third-party service involved.
+2. **Can I see it from here tonight?** Hourly cloud cover from Open-Meteo under the altitude chart, with twilight shading.
+3. **NASA's own numbers, every year.** Through the Worker, the Dial-A-Moon JSON becomes readable. It supplies NASA's hourly libration, apparent size and distance, and resolves new annual editions automatically, which removes the 2028 problem.
+4. **Tides for coastal visitors.** The Moon's most tangible effect on Earth. Open-Meteo Marine returns tide heights for coastal points and nothing for inland points, so the feature appears only where it applies.
+5. **What is coming up, from here.** Eclipses with local circumstances, the full moon of 24 December near perigee, the Moon near planets, visible ISS passes and asteroid flybys measured in lunar distances.
 
-- **The Dial-A-Moon JSON API cannot be read by browsers.** It answers every origin with `Access-Control-Allow-Origin: https://tempo.multiverse.music`. Chromium blocks the app's request on every visit. Images still work because `<img>` needs no CORS, but the app's assumption that the API will reveal future editions does not hold (section 7).
-- **Privacy can be preserved for several features.** ISS passes and aurora chance can be computed from globally published data, so no coordinates leave the device. Only cloud cover needs the observer's coordinates, and those can be rounded.
-- **Many popular "space APIs" are not usable from a static site.** JPL SSD, Horizons, 7Timer and N2YO send no CORS header. USNO did not respond reliably from two networks.
+Already done in this round: the phase panel shows the distance from the visitor's own location to the Moon whenever a location is known, and the centre-to-centre figure only for the Greenwich reference (section 3).
 
 ### Ranked recommendations
 
-| # | Service | Owner | Key | CORS | What leaves the device | What it adds | Effort |
-|---|---|---|---|---|---|---|---|
-| 1 | Open-Meteo Forecast and Archive | Open-Meteo | None | Yes | Coordinates (round to 2 decimals) | Cloud cover per hour for the observing site, 92 days back to 16 days ahead, older dates from the archive | M |
-| 2 | SVS hourly label overlay | NASA | None | Not needed (`<img>`) | Nothing | NASA feature labels for the exact frame | S |
-| 3 | Astronomy Engine, extended subset | Library (MIT) | None | Not needed | Nothing | Twilight bands, eclipses with local circumstances, closest full moon, Moon near planets, libration, apparent size | M |
-| 4 | wheretheiss.at elements with satellite.js | Community API, library (MIT) | None | Yes | Nothing | Visible ISS passes and passes near the Moon | M |
-| 5 | SWPC planetary K index and OVATION | NOAA | None | Yes | Nothing | Aurora chance for the observer's grid cell, shown only when relevant | S |
-| 6 | DSN Now | NASA | None | Yes | Nothing | Live line when a Deep Space Network antenna is talking to a spacecraft at the Moon | S |
-| 7 | GIBS geostationary infrared | NASA | None | Yes | Coarse map tile only | Clouds right now around the observer (Americas, East Asia, Oceania only) | M |
-| 8 | Image and Video Library | NASA | None | Yes | Nothing | Archive photos of Apollo sites, with lit or dark status computed on device | S to M |
-| 9 | Launch Library 2 | The Space Devs | None (15 requests per hour) | Yes | Nothing | Next launches to the Moon | S |
-| 10 | BigDataCloud reverse geocoding | BigDataCloud | None | Yes | Precise device fix | Place name for a device fix, opt in only | S |
-| 11 | Open-Meteo Elevation | Open-Meteo | None | Yes | Coordinates around the observer | Moonrise and moonset over real terrain | L |
+| # | Service | Owner | Path | What leaves the device | What it adds | Effort |
+|---|---|---|---|---|---|---|
+| 1 | `request.cf` | Cloudflare | Worker | Nothing new (Cloudflare already terminates the connection) | City, coordinates and time zone for the first paint | S |
+| 2 | Open-Meteo Forecast and Archive | Open-Meteo | Direct | Coordinates rounded to 2 decimals | Hourly cloud cover, 92 days back to 16 days ahead, older dates from the archive | M |
+| 3 | Dial-A-Moon JSON | NASA SVS | Worker | Nothing | NASA hourly values, automatic future editions; pairs with the SVS label overlay | S |
+| 4 | Astronomy Engine, extended subset | Library (MIT) | On device | Nothing | Twilight, eclipses with local circumstances, perigee full moons, conjunctions, libration fallback | M |
+| 5 | Open-Meteo Marine, NOAA CO-OPS | Open-Meteo, NOAA | Direct | Rounded coordinates | Tide times and range near the coast; spring and neap tides tied to the phase | M |
+| 6 | ISS elements and satellite.js | wheretheiss.at, NASA-listed TLE API, CelesTrak | Direct, or Worker with a schedule | Nothing | Visible ISS passes and passes near the Moon | M |
+| 7 | SWPC K index and OVATION | NOAA | Direct | Nothing | Aurora chance for the observer's grid cell, only when plausible | S |
+| 8 | JPL Close Approach Data | NASA JPL | Worker | Nothing | Asteroid flybys in lunar distances, next to the distance figure | S |
+| 9 | DSN Now | NASA | Direct | Nothing | Live line when an antenna is talking to a spacecraft at the Moon | S |
+| 10 | APOD (new endpoint) | NASA | Direct | Nothing | Picture for a calendar date | S |
+| 11 | 7Timer ASTRO | 7Timer | Worker | Rounded coordinates | Seeing and transparency for telescope users | S |
+| 12 | MET Norway Locationforecast | MET Norway | Worker | Rounded coordinates | Cloud layers and fog with a commercial-use licence | M |
+| 13 | NASA Image and Video Library | NASA | Direct | Nothing | Archive photos of Apollo sites | S |
+| 14 | Launch Library 2 | The Space Devs | Worker | Nothing | Next launches to the Moon | S |
+| 15 | GIBS geostationary infrared | NASA | Direct | Coarse map tile | Clouds now (Americas, East Asia, Oceania only) | M |
+| 16 | Open-Meteo Elevation | Open-Meteo | Direct | Coordinates around the observer | Moonrise over real terrain | L |
 
-Effort: S is up to a day, M is one to three days, L is longer. Two no-network improvements belong with item 3: a time-zone based default city when location is refused, and a "Near Dhaka" style label for device fixes.
+Effort: S is up to a day, M is one to three days, L is longer. "Direct" means the browser can call the service itself (HTTPS and CORS verified). "Worker" means it goes through the site's own `/api/*` route.
 
-## 2. Codebase analysis
+## 2. What Cloudflare Workers adds, and what it costs
 
-### 2.1 Architecture
+From the Cloudflare Workers documentation (current edition) and live checks.
 
-- Static, dependency-free ES modules. No framework, bundler or package dependencies. `scripts/build.mjs` copies `public/`, `src/` and `index.html` into `dist/` and writes a fingerprinted service worker. Hosting is static: Cloudflare Workers static assets serve `dist` (`wrangler.jsonc`).
-- All six tests pass (`npm test`).
+### 2.1 Capabilities
 
-| Module | Role |
+- **Visitor location without a third party.** Every inbound request carries `request.cf` with `city`, `region`, `regionCode`, `country`, `continent`, `latitude`, `longitude`, `postalCode`, `metroCode` and `timezone`. The documentation lists these under "All plans have access to". Cloudflare publishes the same object at `workers.cloudflare.com/cf.json`; for the research network it returned Columbus, Ohio, 39.96, −83.00, `America/New_York`. It is IP-based and city level: right for a first guess, never a replacement for the device fix.
+- **Calls browsers cannot make.** A Worker's `fetch` ignores CORS, so JPL, 7Timer and the Dial-A-Moon JSON become usable.
+- **Secrets and headers.** Keys live in Worker secrets, never in the page. The Worker can send the identifying `User-Agent` that MET Norway and others require.
+- **Static stays static.** With `"run_worker_first": ["/api/*"]`, only API calls invoke the Worker. Every page, script, image and clip is still served as a static asset.
+- **Storage and schedules.** KV stores small cached responses. Cron Triggers refresh data on a schedule, for example CelesTrak's two-hour cycle.
+
+### 2.2 Free plan limits that shape the design
+
+| Limit | Workers Free |
 |---|---|
-| `src/app.js` | Single `state` object, action map, routing between Observatory and Phase calendar, one-second ticker, visibility handling |
-| `src/astronomy.js` | Phase, illumination, age, distance, topocentric altitude and azimuth, parallactic rotation, rise, transit and set, 30 minute altitude samples per civil day, next quarters, month grid |
-| `src/imagery.js`, `src/lunar-archive.js` | Dial-A-Moon frame pipeline, bundled stills and clips, eclipse minute frames, labelled phase references |
-| `src/location.js` | Device fix, city search, coordinates with optional IANA zone, Greenwich reference, 628-city offline GeoNames index, local storage |
-| `src/observation.js` | Stage markup and rotation, phase panel, Local sky chart, upcoming phases |
-| `src/calendar.js`, `src/sheets.js` | Month grid with keyboard and swipe; dialogs for location, time, sources and frame details |
-| `src/gestures.js`, `src/graphics.js`, `src/format.js` | Swipe and pinch, inline SVG icons and phase glyphs, formatting helpers |
-| `public/vendor/astronomy-engine.js` | Astronomy Engine 2.1.19, a 58 KB subset with 12 exports |
-| `src/vendor/tz-lookup.js` | Offline coordinate to time zone lookup |
+| Worker requests | 100,000 a day, then Error 1027. Static asset requests are free and unlimited. |
+| CPU time | 10 ms per request, and per Cron Trigger run |
+| Subrequests | 50 per request |
+| Memory | 128 MB |
+| Cron Triggers | 5 per account |
+| KV | 100,000 reads, 1,000 writes, 1,000 deletes a day; 1 GB stored |
+| Static assets | 20,000 files, 25 MiB each (the site uses 238 files) |
 
-### 2.2 Location
+Consequences:
 
-- On load the app restores a saved location, or starts at the Greenwich reference. It requests a fresh high accuracy fix (`maximumAge: 0`, 12 second timeout) unless the user chose a city or coordinates. It requests again after the page has been hidden for 15 minutes.
-- The time zone comes from tz-lookup, checked against the browser's IANA data, with a manual override for border areas.
-- **Privacy stance:** coordinates never leave the device. Only city search text is sent to Open-Meteo (`location.js:117`, `location.js:231`, README, Data sources sheet). Any new service that needs coordinates changes this promise and must say so.
-- Errors are already translated into actionable messages, such as "Location access is blocked. Allow it in site settings or choose a location."
+- Keep Worker code to fetch, cache and small JSON transforms. Never parse SWPC's 924 KB OVATION grid in the Worker; the browser can fetch it directly.
+- The documentation promises working Cache API operations on custom domains. On `*.workers.dev` it is not clearly documented, so cache in KV, or add a custom domain.
+- KV writes are the scarcest resource. Cache by hour or by rounded cell, never per visitor.
 
-### 2.3 Time
+### 2.3 Privacy effect
 
-- One instant (`state.date`) plus the observer's IANA zone. Everything is formatted through `Intl` in that zone, and civil days are computed between real local midnights, so 23 and 25 hour days work.
-- Live mode ticks every second and recomputes once a minute. Review mode is entered from hour steps, swipes, the date sheet, the calendar or an upcoming row; "Go live" returns.
-- Consequence for new data: evaluate it at `state.date`, not at the device clock, and hide it when the selected time is outside the data's window.
+A Worker proxy hides the visitor's IP address and referrer from the upstream service, and it can round coordinates before they leave Cloudflare. For services the browser could call directly, that is optional; going direct spreads requests across visitors' IPs, which keeps per-IP limits such as Open-Meteo's comfortable.
 
-### 2.4 Imagery
+## 3. Distance from the visitor (implemented)
 
-Order of attempts: 36 bundled hourly stills (28 Nov 12:00 to 29 Nov 23:00 UTC, the build window), then the NASA frame URL, then bundled five-day clips for 2026 and 2027 (decoded to canvas), then the Wikimedia annual transcodes for 2024 to 2027, then a labelled phase reference. Minute frames are promoted for three NASA eclipse editions. Local horizon mode rotates the north-up frame by the topocentric parallactic angle.
+The phase panel's distance figure now follows the rule you set.
 
-### 2.5 Visual and copy rules as implemented
+- When the observing location comes from the visitor (device fix, city or coordinates), it shows **Distance from you**: from that location to the Moon's centre (`observerDistance` in `astronomy.js`).
+- For the Greenwich reference, it shows **Earth distance**, centre to centre.
+- The Data sources sheet and README say which is which.
 
-- Tokens: background `#0e0f0d`, panels `#171916`, one accent (lime `#c3ee84`), olive greys for everything else. Geist for text, IBM Plex Mono for data.
-- Squircles through `corner-shape: squircle` with a sampled superellipse `clip-path` fallback. Radii 19, 10 and 6 px. No shadows, gradients or glows.
-- Icons are 24 px stroke drawings in `graphics.js`. The Moon image is forced to grayscale.
-- Copy is short and functional. `cleanLabel()` (`location.js:18`) strips emoji, bidirectional controls and dashes from remote place names. That is the precedent for any third-party text.
+Accuracy, checked against JPL Horizons for Dhaka and Greenwich every six hours on 29 and 30 November:
 
-### 2.6 Requirements for any new service
-
-1. Callable from a browser: HTTPS, CORS, and no secret keys, because there is no backend.
-2. Says what leaves the device. Prefer designs that send nothing.
-3. Never blocks first paint. Every request is abortable, time limited and cached as last good data. Offline is quiet.
-4. Follows the time model above.
-5. Uses only lime and greys. Imagery is shown in grayscale. Icons are vector drawings.
-6. Third-party strings pass through `cleanLabel()`. Prefer numbers the app formats itself over prose.
-7. Credits appear in the Data sources sheet, including any non-commercial limits.
-
-## 3. Existing endpoints, verified
-
-| Endpoint | Result | Notes |
-|---|---|---|
-| `svs.gsfc.nasa.gov/api/dialamoon/{YYYY-MM-DDTHH:MM}` | 200 JSON, CORS header fixed to `https://tempo.multiverse.music` for every origin, including preflight | Blocked in Chromium on every visit. 2028 is not published yet: requests clamp to `2027-12-31T23:00`, which the app correctly rejects. |
-| SVS frame JPEGs, `.../frames/730x730_1x1_30p/moon.NNNN.jpg` | 200 `image/jpeg` | Same fixed CORS header. Fine for `<img>`, unusable for canvas. |
-| Wikimedia annual transcodes (2024 to 2027) | 206 with CORS `*` for 2024, 2026 and 2027 | Repeated requests from one IP got `429` with `retry-after: 10`. 2025 was rate limited on all three attempts, so it is unconfirmed. |
-| Open-Meteo Geocoding | 200, CORS `*` | Working as coded. |
-
-**Unused Dial-A-Moon fields.** The JSON also carries `subearth_lon` and `subearth_lat` (libration), `subsolar_lon` and `subsolar_lat` (terminator position), `diameter` (arcseconds), `posangle`, `obscuration` and a south-up image. The browser cannot read them, but the same values can be computed on the device (section 4.3).
-
-**Other SVS assets for the 2026 edition (5587).** The square Moon frames exist only at 730 and 216 px. Larger renders, the hourly orbit diagram (1080 px) and the subsolar and sub-Earth diagram (960 px) are TIFF only, which most browsers cannot display. The exception is the label overlay in section 4.2, which is PNG. The 2027 edition (5691) has the same label set.
-
-## 4. Recommendations
-
-### 4.1 Cloud cover at the observing site (Open-Meteo)
-
-**Why:** it turns "Above horizon" into "worth going outside". It is the most location and time specific data available, and the vendor is already a dependency.
-
-**Request (verified 200, CORS `*`, 2.3 KB for two days):**
-
-```
-https://api.open-meteo.com/v1/forecast?latitude=51.48&longitude=0.00
-  &hourly=cloud_cover,cloud_cover_low,cloud_cover_mid,cloud_cover_high,visibility
-  &timeformat=unixtime&past_days=1&forecast_days=3
-```
-
-- `past_days` up to 92 and `forecast_days` up to 16 work in one call (verified: 29 August to 14 December 2026).
-- For older review dates: `https://archive-api.open-meteo.com/v1/archive?...&start_date=2011-06-15&end_date=2011-06-15&hourly=cloud_cover&timeformat=unixtime` (verified 200, CORS `*`).
-- Rate headers: 600 per minute. Terms: the free API is for non-commercial use, under 10,000 calls a day, 5,000 an hour and 600 a minute. Data is CC BY 4.0 with attribution.
-
-**Privacy:** coordinates must be sent. Round to two decimals (about 1.1 km), state it in Data sources, and consider a switch in the location sheet. City selections are public places already.
-
-**Time:** use `timeformat=unixtime`. The default ISO strings, such as `2026-11-29T00:00`, carry no zone, and `new Date()` would read them as device local time.
-
-**UI, in `drawPlot()` (`observation.js:77`):**
-
-- A cloud strip under the altitude curve: 24 hourly cells, each a grey whose lightness follows total cover. No new colour.
-- Twilight shading behind the curve from the Sun's altitude, computed on the device. The bundled subset already handles the Sun.
-- The chart readout gains one value: `Altitude 34.2° · Clouds 20%`.
-- Calendar day detail, within 16 days: `Clouds at moonrise 20%`.
-- Outside the data window or on failure, the strip is simply absent.
-
-### 4.2 NASA SVS hourly label overlay
-
-**Why:** it is the most direct extension of Dial-A-Moon. NASA's Scientific Visualization Studio publishes a transparent label layer for every hourly frame. It names the craters near the current terminator, fading them in and out as the terminator moves, and marks Apollo 11 to 17.
-
-**URL pattern (verified 200, RGBA PNG 1920×1080, 57 to 78 KB):**
-
-```
-2026: https://svs.gsfc.nasa.gov/vis/a000000/a005500/a005587/frames/1920x1080_16x9_30p/labels/label.NNNN.png
-2027: https://svs.gsfc.nasa.gov/vis/a000000/a005600/a005691/frames/1920x1080_16x9_30p/labels/label.NNNN.png
-```
-
-`NNNN` is the same four-digit hourly frame number the app already computes.
-
-**Alignment (verified by compositing over `moon.7975.jpg`):** the 730 px frame is the centre 1080 px of the 1920×1080 render. Give the overlay the Moon box's height and 16/9 of it as width, centre it, and apply the same rotation. Posidonius, Theophilus, Cyrillus and Catharina landed on their craters along the terminator.
-
-**Constraints:**
-
-- The labels are raster text in NASA's typeface and rotate with Local horizon.
-- Apply `grayscale(1)`: the Apollo labels are cream.
-- Only hourly frames of years with a label set. Not for minute frames or phase references.
-
-**UI:** a `Labels` toggle in the expanded view's bottom bar, remembered with `writePref`. Put the layer in `.scope-field`, not in the circular `.moon-holder` clip, so names just past the limb are not cut off.
-
-### 4.3 Sky events computed on the device (no API)
-
-**Why:** these are the location and time features visitors expect, and the library already in the app can produce them offline, with nothing sent anywhere.
-
-**Cost (measured):** regenerating the vendored subset from astronomy-engine 2.1.19 (still the latest release) with `Libration`, `SearchLunarEclipse`, `NextLunarEclipse`, `SearchLocalSolarEclipse`, `NextLocalSolarEclipse`, `SearchLunarApsis`, `NextLunarApsis`, `SearchAltitude`, `GeoVector`, `AngleBetween` and `Elongation` grows the file from 58.4 KB to 65.8 KB (25.8 to 28.5 KB gzipped). Rebuilding the current 12 exports with esbuild reproduced today's file size, which confirms how it was made.
-
-**Results for 29 November 2026, computed with the full library:**
-
-| Event | Result |
+| Quantity | Agreement with JPL |
 |---|---|
-| Lunar eclipses | Penumbral 20 Feb 2027 23:12 UTC, 18 Jul 2027, 17 Aug 2027. Partial 12 Jan 2028. |
-| Next local solar eclipse | Greenwich 2 Aug 2027, 41.9% covered. Cairo 94.7%. Dhaka 3.2%. New York 26 Jan 2028, 2.9%. Sydney 22 Jul 2028, total. |
-| Full moon near perigee | Full moon 24 Dec 2026 01:28 UTC, seven hours before perigee at 356,641 km |
-| Moon near planets | Jupiter 1.75° on 30 Nov 2026 around 06:00 UTC, Mars 3.1° that evening, Mercury 0.56° on 8 Jan 2027 |
-| Libration now | Sub-Earth point 5.411° longitude, −1.419° latitude, diameter 1947.7″. Dial-A-Moon reports 5.412°, −1.446° and 1947.9″ for the same hour. |
-| Twilight, Greenwich tonight | Civil 16:34, nautical 17:16, astronomical 17:56 UTC |
+| Altitude, Moon above the horizon | Within 0.05° |
+| Location term (topocentric minus centre to centre) | Within about 1 km (Dhaka 00:00 UTC: −5,711 km app, −5,710 km JPL) |
+| Both distances | A constant 23 to 28 km offset from JPL's lunar ephemeris, about 0.007% |
 
-**UI:**
+The location term is what changes as the Moon crosses the sky: up to about 6,400 km between the Moon overhead and on the horizon. Deployed live: with a Dhaka fix the panel read "Distance from you: 372,313 km" while the Moon was 37.7° below the horizon, against "Earth distance: 368,402 km" for Greenwich. The offset can be removed later with NASA's hourly distance (section 5.3).
 
-- "Upcoming phases" becomes "Upcoming", mixing quarter phases with these events in the same row style. Tapping a row already sets the time (`phase-event` action), so the Dial-A-Moon frame and the Local sky chart show that instant. Eclipse rows land on the minute frames the app already supports.
-- Example rows: `Partial solar eclipse · 2 Aug · 42%`, `Moon near Jupiter · 30 Nov 06:00`, `Full moon near perigee · 24 Dec`.
-- The calendar marks event days with the existing `has-event` treatment.
-- Libration and apparent size belong in the frame sheet or expanded view, not on the main dashboard.
+## 4. Endpoints verified on 29 November 2026
 
-**No-network location improvements:**
-
-- **Time-zone default.** When location is refused, use `Intl.DateTimeFormat().resolvedOptions().timeZone` to pick the most populous offline city in that zone (the index is ordered by population). Label it `Estimated from your time zone`. This is closer than Greenwich for most visitors.
-- **Nearest city.** For a device fix, show `Near Dhaka` when an offline city is within about 25 km. Otherwise keep `Device location`.
-
-### 4.4 Visible ISS passes
-
-**Data:**
-
-- `https://api.wheretheiss.at/v1/satellites/25544/tles` (verified 200, CORS `*`, 270 bytes, elements 1.35 days old).
-- Alternative: CelesTrak `https://celestrak.org/NORAD/elements/gp.php?CATNR=25544&FORMAT=json`. It returned the ISS record (epoch 2026-11-28T21:05) from a second network, but the research network's connection was reset, so browser CORS is unverified. CelesTrak's policy (updated 16 November 2026): data updates every two hours, download once per update, and stop on any non-200 response. It ran out of five-digit catalog numbers on 11 July 2026 and now answers `FORMAT=tle` with 404, so use OMM or CSV for anything beyond the ISS.
-
-**Library:** satellite.js 7.2.0 (MIT). A browser subset (element parsing, propagation, transforms, Sun position, shadow) measured 23.4 KB (11.2 KB gzipped). Import those modules directly: the package index pulls an optional WASM module with Node-only imports. Load it only when the feature is shown.
-
-**Verified pipeline:**
-
-- The propagated position matched the position wheretheiss.at reported for the same second: 34.62° S, 9.47° E, 431.3 km.
-- Predicted visible passes for Greenwich: 29 Nov 17:39 UTC (23° high) and 30 Nov 16:51 UTC (31° high). The Moon is below the horizon during this week's visible passes.
-
-**Privacy:** nothing is sent. The elements are global and the passes are computed locally.
-
-**UI:**
-
-- An Upcoming row, `ISS · 17:39 · 23° · WSW to E`, with details in a sheet.
-- When the station passes within a few degrees of the Moon, add `Passes 2.1° from the Moon`. Precise location (already requested) makes that meaningful.
-- Show passes only within three days of the element epoch, and refresh every 12 hours.
-
-### 4.5 Aurora chance (NOAA SWPC)
-
-**Data:**
-
-- `https://services.swpc.noaa.gov/products/noaa-planetary-k-index-forecast.json` (6.9 KB, CORS `*`, cached 60 s).
-- `https://services.swpc.noaa.gov/json/ovation_aurora_latest.json` (924 KB, 158 KB gzipped, CORS `*`). It is a 360 by 181 grid of `[longitude 0 to 359, latitude −90 to 90, probability %]`, updated every five minutes for the next 30 to 90 minutes.
-- SWPC restructured the K index JSON on about 31 March 2026 and retired the old products on 30 April 2026 (SCN 26-21). The live files are now arrays of objects. The observed file uses `Kp` and the forecast file uses `kp`.
-
-**Gating:** fetch OVATION only in live mode, and only when the observer's geomagnetic latitude or the forecast K index makes aurora plausible. Show a line only at 5% or more. Most visitors never see it, so it adds no clutter.
-
-**Connection to the Moon:** moonlight hides faint aurora. When illumination is high and the Moon is up, add `Bright moonlight`.
-
-**Privacy and license:** nothing is sent; the grid is global and the cell is picked locally. NOAA data is a US government work.
-
-### 4.6 Live Moon link (NASA DSN Now)
-
-**Data:** `https://eyes.nasa.gov/dsn/data/dsn.xml` (7 KB, CORS `*`, live) and `https://eyes.nasa.gov/dsn/config.xml` for spacecraft names.
-
-**Verified:**
-
-- At 06:21 UTC, Madrid antenna DSS-54 was tracking KPLO (Danuri, in lunar orbit) at 364,000 km, round-trip light time 2.43 s, pointed at azimuth 231°, elevation 58°.
-- Astronomy Engine put the Moon at azimuth 231.6°, elevation 58.7° from Madrid at that second, so the dish really was aimed at the Moon.
-- The config lists LRO, KPLO, CAPSTONE, the Chandrayaan-2 orbiter, Artemis I to III, Astrobotic Griffin, Lunar Trailblazer and others.
-
-**Caveat:** this is an undocumented feed built for the DSN Now site, so it can change without notice. Parse it defensively and hide the line on any failure.
-
-**UI:** one conditional line under Earth distance, in live mode only: `Madrid antenna DSS-54 is tracking Danuri at the Moon. Round trip 2.43 s.` Poll at most every few minutes while the page is visible.
-
-### 4.7 Clouds now from geostationary satellites (NASA GIBS)
-
-**Layers:** `GOES-East_ABI_Band13_Clean_Infrared`, `GOES-West_ABI_Band13_Clean_Infrared` and `Himawari_AHI_Band13_Clean_Infrared`. They are 2 km resolution in 10 minute steps. At 06:20 UTC the newest images were from 05:30 to 05:40 UTC, so 40 to 50 minutes old.
-
-**Tile (verified 200, CORS `*`, about 420 KB per 512 px tile):**
-
-```
-https://gibs.earthdata.nasa.gov/wmts/epsg4326/best/{Layer}/default/{YYYY-MM-DDTHH:MM:SSZ}/2km/{z}/{row}/{col}.png
-```
-
-**Limits:**
-
-- GIBS has no Meteosat layers (checked in the capabilities document). Most of Europe east of Greenwich, Africa, the Middle East and western and central Asia have no coverage. That is why this ranks below the forecast.
-- 18 to 36% of pixels use an enhancement palette with blue and green, so apply `grayscale(1)`.
-
-**UI:** a small `Clouds now` image with its capture time, in the location sheet or behind a button in Local sky.
-
-### 4.8 Apollo sites with NASA archive photos
-
-**Data:** `https://images-api.nasa.gov/search?q=...&media_type=image` (verified 200, CORS `*`). Coverage is thin for minor craters: "Theophilus crater" returned one Apollo 11 photo. Coverage is good for Apollo sites.
-
-**Idea:**
-
-- Keep a fixed list of the six landing sites with coordinates. Compute on the device whether each is in sunlight at the selected time.
-- Show `Apollo 15 · In sunlight` with two or three NASA photos.
-- This pairs with the label overlay, which marks the same sites.
-
-**Rules:**
-
-- NASA media may be used factually with credit and without implying endorsement. The NASA insignia and logotype need permission.
-- Some library images are third-party copyrighted, so check the credit fields.
-- Show photos in grayscale, and pass titles through `cleanLabel()`.
-
-### 4.9 Launches to the Moon (Launch Library 2)
-
-**Request (verified 200, CORS `*`):**
-
-```
-https://ll.thespacedevs.com/2.3.0/launches/upcoming/?mission__orbit__name__icontains=lunar&limit=5&mode=list
-```
-
-It returned 18 launches, including Griffin Mission One (no earlier than January 2027), Nova-C IM-3, Chang'e 7, Chandrayaan-4 and Luna 26.
-
-**Limits:**
-
-- Anonymous use is limited to 15 requests per hour per IP, so cache for 12 to 24 hours.
-- Many dates are year-precision placeholders that appear as 31 December. Display the precision from `net_precision`, for example `NET 2027`.
-- If a crew-in-space count is ever wanted, `astronauts/?in_space=true` works (200, CORS `*`). Open Notify's list is stale (section 5).
-
-### 4.10 Place names for device fixes (BigDataCloud, opt in)
-
-**Request:** `https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=..&longitude=..&localityLanguage=en` (verified 200, CORS `*`, returned Greenwich, London).
-
-**Policy (updated 15 April 2026):**
-
-- Only the calling device's current geolocation fix may be sent, and the call must come from the client.
-- Stored coordinates are explicitly not allowed. Violations can ban the IP from all of BigDataCloud's free APIs.
-- So never use it for saved fixes, typed coordinates or cities.
-
-**Recommendation:** it sends precise coordinates, against the current privacy stance, so use the offline nearest-city label (4.3) by default. Offer this only as an opt in.
-
-### 4.11 Moonrise over real terrain (Open-Meteo Elevation)
-
-**Request:** `https://api.open-meteo.com/v1/elevation?latitude=51.48,46.5&longitude=0.00,8.0` (verified 200, CORS `*`, several points per call).
-
-**Idea:** sample terrain along 36 bearings around the observer to build a horizon profile. Moonrise and moonset can then account for mountains. Today's sources sheet says rise and set "assume a clear, level horizon".
-
-**Caveat:** this sends many points around the observer, which reveals the location. Advanced and optional.
-
-### 4.12 If the app becomes commercial: MET Norway
-
-Locationforecast 2.0 works (200, CORS `*`), and its data is CC BY 4.0 including commercial use. Its terms, revised 5 November 2026, say:
-
-- Browsers should normally go through a proxy. Low-volume sites may make simple CORS requests, identified by `Origin`. CORS conditions are "still under review".
-- Coordinates are capped at four decimals.
-- Honour `Expires` and `If-Modified-Since`.
-- IP addresses and coordinates are logged.
-
-Use it behind a small caching proxy only if the Open-Meteo free tier's non-commercial limit applies. That limit already covers the existing city search.
-
-## 5. Considered and not recommended
-
-| Service | Live result | Reason |
+| Endpoint | Result | Path |
 |---|---|---|
-| 7Timer ASTRO (seeing, transparency) | 200 over HTTPS, no CORS header | A browser cannot read it. No free, keyless, CORS-enabled seeing source was found; Astrospheric needs a paid key. |
-| JPL SSD APIs (close approaches, fireballs, Sentry) and Horizons | 200, no CORS header | Needs a proxy. Close approaches measured in lunar distances would suit the Earth distance readout if a proxy is ever added. |
-| USNO Astronomical Applications API | TLS reset from the research network, 503 from a second network | Unreliable now, and duplicates on-device results. |
-| Dial-A-Moon JSON | CORS fixed to another site | Compute the same values on the device (4.3). |
-| Open Notify | HTTPS reset; plain HTTP works; crew list frozen at mid-2024 crews | Mixed content on an HTTPS site, and stale. |
-| visibleplanets.dev | 200, CORS `*` | Returned longitude −80.62 when asked for 0.00, and runs the same Astronomy Engine the app ships. |
-| sunrise-sunset.org, MET Norway Sunrise 3.0 | 200, CORS `*` | Duplicate on-device results. |
-| N2YO | No CORS header, key in URL | Would expose the key. Needs a proxy. |
-| Light Pollution Map (lightpollutionmap.info) | Requires a key | Terms not public, and light pollution barely affects Moon viewing. GIBS has `VIIRS_Black_Marble` (2016) if ever wanted. |
-| NASA APOD | 429 with `DEMO_KEY` here, CORS `*` | Not local. `DEMO_KEY` allows 30 requests an hour and 50 a day per IP, so a personal key would sit in the page. Prose with dashes. |
-| NASA DONKI | Direct endpoint reset; api.nasa.gov needs a key | SWPC gives location-relevant aurora data without a key. |
-| NASA EONET | 200, CORS `*` | Global natural events, weak tie to the Moon. Revisit for smoke or dust near the observer. |
-| NASA EPIC | 200, CORS `*` for metadata; images have no CORS | Earth images two to three days old, weak tie. |
-| Spaceflight News API | 200, CORS `*` | Prose news, not local, and would need rewriting for the copy rules. |
-| worldtimeapi.org, timeapi.io | Reset, 200 | Not needed. The device clock plus a same-origin `Date` header can detect clock skew. |
-| IP geolocation services | Not tested | The time-zone default (4.3) is a better fallback and needs no network. |
-| SVS orbit and libration diagram frames | TIFF only | Draw them natively from on-device values. |
-| SVS Moon renders above 730 px | TIFF only | Zoom stays limited by the 730 px JPEG. |
+| Dial-A-Moon JSON `svs.gsfc.nasa.gov/api/dialamoon/{time}` | 200; CORS fixed to `https://tempo.multiverse.music`; 0.38 to 0.59 s; 2028 still clamps to `2027-12-31T23:00` | Worker |
+| SVS label overlay `.../frames/1920x1080_16x9_30p/labels/label.NNNN.png` | 200 PNG | Direct (`<img>`) |
+| Open-Meteo Forecast, Archive | 200, CORS `*` | Direct |
+| Open-Meteo Marine `sea_level_height_msl` | 200, CORS `*`; nulls for inland points | Direct |
+| NOAA CO-OPS predictions and station list | 200, CORS `*`; 3,502 tide prediction stations | Direct |
+| SWPC K index forecast, OVATION | 200, CORS `*` | Direct |
+| DSN Now `eyes.nasa.gov/dsn/data/dsn.xml` | 200, CORS `*` | Direct |
+| NASA Image and Video Library | 200, CORS `*` | Direct |
+| APOD, new: `science.nasa.gov/wp-json/wp/v2/apod-basic` | 200, no key, CORS reflects the caller's origin; latest 25 entries or `?date=` | Direct |
+| APOD, legacy: `api.nasa.gov/planetary/apod` | 200 today; NASA's catalogue says it goes offline on 1 December 2026 | Avoid |
+| NeoWs, DONKI via api.nasa.gov | 200, CORS `*` with `DEMO_KEY` (30 an hour, 50 a day per IP) | Worker with a key |
+| JPL Close Approach Data, Horizons | 200, no CORS header | Worker |
+| 7Timer ASTRO | 200, no CORS header | Worker |
+| MET Norway Locationforecast `complete` | 200, CORS `*`; terms prefer a proxy and require identification | Worker |
+| wheretheiss.at elements; NASA-listed TLE API | 200, CORS `*` | Direct |
+| CelesTrak GP | Unreachable from the research network; returned data from a second network earlier today | Worker with a schedule |
+| Moon Trek WMTS tiles | 200, CORS `*` | Direct |
+| Cloudflare `workers.cloudflare.com/cf.json` | 200 | Reference only |
 
-## 6. Implementation notes
+NASA's API catalogue (`api.nasa.gov/assets/json/apis.json`) currently lists APOD, NeoWs, DONKI, EONET, EPIC, Exoplanet, GIBS, InSight, Image and Video Library, Open Science Data Repository, Satellite Situation Center, SSD/CNEOS, Techport, TechTransfer, TLE API and the Moon, Mars and Vesta Trek WMTS. The Mars Rover Photos API is no longer listed.
 
-- **One network helper.** Move `within()` out of `imagery.js` into a shared module. Every request uses an `AbortController`, a timeout, `credentials: 'omit'` and `referrerPolicy: 'no-referrer'`.
-- **Caching.** Keep last good responses in memory and `localStorage` with a fetch time. The service worker ignores cross-origin requests (`scripts/service-worker.js` returns early for other origins), so offline views show cached values or hide.
-- **Scheduling.** Fetch on location change or civil date change, not on the one-second tick. Stop polling while `document.hidden`, as the ticker already does.
-- **Time parsing.** Prefer Unix times. SWPC `time_tag` values have no `Z` and are UTC. OVATION and Launch Library include a zone.
-- **Text.** Pass every third-party string through `cleanLabel()`.
-- **Visuals.** New graphics use existing tokens only. Imagery gets `grayscale(1)`. New icons go into `drawings` in `graphics.js` at the same stroke width (1.6) on the 24 px grid.
-- **Disclosure.** Add a row per provider to the Data sources sheet (`sheets.js:148`), saying what is sent. For example: `Cloud forecasts send your coordinates rounded to about 1 km.`
-- **Tests.** Add Node tests for each parser using saved fixture files, with no live calls.
-- **Weight.** Load satellite.js on demand. Fetch OVATION only when gated.
+## 5. Recommendations
 
-## 7. Issues found in the current code
+### Tier 1
 
-Items 1, 3 and 4 were fixed on 29 November 2026, together with a service worker defect found afterwards: it cached the redirected `/index.html` response and then served it to page loads, which browsers reject, so the site stopped opening after the first visit.
+#### 5.1 Open near the visitor (`request.cf`)
 
-1. **Dial-A-Moon JSON is blocked** (`imagery.js:121`). Every hour change sends a request that fails CORS, and Chromium logs an error. The comment at `imagery.js:13` assumes the API will resolve years after the list, but the browser cannot read it. When NASA publishes the 2028 edition, 2028 dates will fall back to phase references until its ID is added to `editions` (`imagery.js:14`). Today the API still clamps 2028 requests to the last 2027 frame. Options: add the ID when it appears in the Moon Phase gallery; drop or gate the JSON call; ask SVS (contact through svs.gsfc.nasa.gov/help) to allow the production origin.
-2. **The Wikimedia fallback is fragile** (`imagery.js:165`): repeated requests from one IP get 429. It is already the last resort, so keep it that way.
-3. **Credit mismatch:** `README.md:28` credits darkskyapp/tz-lookup, but `src/vendor/tz-lookup.js:1` is @photostructure/tz-lookup 11.8.0 (CC0).
-4. **Focus outline:** `[tabindex]:focus-visible` (`styles.css:13`) outranks `main:focus` (`styles.css:14`). After keyboard navigation between pages, the whole main area gets a lime outline.
+- **Route:** `GET /api/where` returns `{ city, region, country, latitude, longitude, timezone }`, coordinates rounded to two decimals.
+- **Use:** only when there is no saved location and no device fix yet. The header reads `Estimated from your network` above the city name. The device fix replaces it as soon as it arrives.
+- **Cross-check:** if `request.cf.timezone` differs from the browser's own time zone (a VPN or a distant carrier gateway), fall back to the time-zone default city (section 5.4).
+- **Distance figure:** an estimate is a known location, so the panel shows Distance from you. Even 100 km of error moves that figure by at most about 100 km.
+- **Cost:** one Worker request per visit without a saved location.
 
-## 8. Licensing and attribution checklist
+#### 5.2 Cloud cover at the observing site (Open-Meteo)
+
+- **Request:** `https://api.open-meteo.com/v1/forecast?latitude=51.48&longitude=0.00&hourly=cloud_cover,cloud_cover_low,cloud_cover_mid,cloud_cover_high,visibility&timeformat=unixtime&past_days=1&forecast_days=3`
+- **Range:** `past_days` up to 92 and `forecast_days` up to 16 in one call. Older review dates come from `archive-api.open-meteo.com/v1/archive`.
+- **Terms:** free for non-commercial use under 10,000 calls a day; data CC BY 4.0. The same limit already covers the city search.
+- **Time:** use `timeformat=unixtime`. Default ISO strings carry no zone.
+- **UI:** a cloud strip under the altitude curve (grey cells, no new colour), twilight shading from the Sun's altitude computed on the device, and `Altitude 34.2° · Clouds 20%` in the chart readout.
+- **Privacy:** round coordinates to two decimals and say so in Data sources.
+
+#### 5.3 NASA's hourly values through the Worker (Dial-A-Moon JSON)
+
+- **Route:** `GET /api/moon?hour=2026-11-29T08` calls `svs.gsfc.nasa.gov/api/dialamoon/{hour}` and caches the answer in KV under that hour.
+- **What it unlocks:**
+  - **Future editions without code edits.** When NASA publishes 2028, the JSON names the new frame URL. Today the browser builds URLs from a hand-kept list.
+  - **NASA's figures:** sub-Earth point (libration), subsolar point (terminator), apparent diameter, position angle, eclipse obscuration.
+  - **JPL-grade distance.** NASA's 06:00 UTC figure (367,955 km) equals JPL Horizons. Adding the on-device location term to it would remove the 23 to 28 km offset from Distance from you.
+- **Pairs with:** the hourly SVS label overlay for 2026 and 2027 (`label.NNNN.png`), which names the craters along the terminator and the Apollo sites. It needs no Worker.
+- **Caching:** an hour never changes, so a cached hour can be kept indefinitely. Visitors cluster near the present, so KV writes stay low.
+
+#### 5.4 On-device sky events (no API)
+
+- **Library cost:** add `Libration`, the lunar and local solar eclipse searches, `SearchLunarApsis`, `SearchAltitude`, `GeoVector`, `AngleBetween` and `Elongation` to the vendored Astronomy Engine subset: 58.4 KB grows to 65.8 KB.
+- **Results for this week:**
+  - Full moon 24 December 01:28 UTC, seven hours before perigee at 356,641 km.
+  - Moon 1.75° from Jupiter on 30 November.
+  - 2 August 2027 solar eclipse: 41.9% of the Sun covered from Greenwich, 94.7% from Cairo.
+  - Penumbral lunar eclipse on 20 February 2027.
+- **Meteor showers:** no meteor network publishes a documented JSON API, so bundle the yearly shower list at build time. Compute the radiant altitude and the Moon's interference on the device: `Geminids · peak 14 Dec · Moon 25% lit`.
+- **Clock check:** compare the device clock with the `Date` header of any same-origin response. Live mode depends on the device clock, so warn when they differ by more than a minute.
+- **Time-zone default:** with no other location, pick the most populous bundled city in the browser's time zone.
+
+### Tier 2
+
+#### 5.5 Tides near the coast
+
+- **Global:** `marine-api.open-meteo.com/v1/marine?...&hourly=sea_level_height_msl&timeformat=unixtime`. Verified results:
+  - Inland points return nulls (Dhaka, Madrid).
+  - Coastal points return a full curve (Chittagong 2.86 m range, Lisbon 2.43 m, Sydney 1.51 m).
+  - Near Dover, highs came 13 hours apart, about one tidal cycle.
+- **Model caveats (from Open-Meteo):** 0.08° (about 8 km) resolution, referenced to mean sea level, "not suitable for coastal navigation".
+- **United States:** NOAA CO-OPS gives station predictions to the minute, for example The Battery, New York: high 04:38 UTC, 1.38 m. Find the nearest of 3,502 stations on the device, and pass `application=` as NOAA asks.
+- **Connection to the Moon:** spring tides follow new and full moons, neap tides fall near the quarters. The phase panel and the tide line explain each other.
+- **UI:** one line in Local sky, shown only when data exists: `High tide 14:00 · Range 2.4 m`.
+
+#### 5.6 Visible ISS passes
+
+- **Elements:** wheretheiss.at (`/v1/satellites/25544/tles`) or the NASA-listed TLE API (`tle.ivanstanojevic.me/api/tle/25544`). Both have CORS `*`.
+- **Through the Worker:** CelesTrak on a two-hour Cron Trigger into KV. Its policy: data updates every two hours, download once per update, stop on any non-200. CelesTrak ran out of five-digit catalogue numbers on 11 July 2026, so anything beyond the ISS should use OMM.
+- **Computation:** satellite.js 7.2.0 on the device (23.4 KB subset). Passes are computed locally; no coordinates are sent.
+- **UI:** an Upcoming row, `ISS · 17:39 · 23° · WSW to E`, flagged when the station passes near the Moon.
+
+#### 5.7 Aurora chance (NOAA SWPC)
+
+- **Data:**
+  - `services.swpc.noaa.gov/products/noaa-planetary-k-index-forecast.json` (6.9 KB).
+  - `services.swpc.noaa.gov/json/ovation_aurora_latest.json` (158 KB compressed): a 360 by 181 grid, refreshed every five minutes.
+- **In the browser, not the Worker:** the CPU limit rules out parsing the grid there.
+- **Format change:** SWPC switched the K index files to objects on about 31 March 2026.
+- **UI:** shown only above about 5% at the visitor's cell, with `Bright moonlight` when the Moon is high and full.
+
+#### 5.8 Asteroid flybys in lunar distances (JPL CAD)
+
+- **Route:** `GET /api/flybys` calls `ssd-api.jpl.nasa.gov/cad.api?dist-max=0.05&date-min=now&date-max=%2B30&sort=dist`, refreshed daily into KV by a Cron Trigger.
+- **Today's answer:** 16 objects within 0.05 au in the next 30 days. The nearest is 2019 XF2, at 3.1 lunar distances on 4 December.
+- **Connection to the Moon:** the unit is the Moon's own distance, shown right beside Distance from you: `2019 XF2 · 4 Dec · 3.1 lunar distances`.
+- **Alternative:** NeoWs has the same data with a key, kept in a Worker secret.
+
+#### 5.9 Live Moon link (DSN Now)
+
+- **Data:** `eyes.nasa.gov/dsn/data/dsn.xml` (7 KB, CORS `*`).
+- **Verified earlier today:** Madrid's DSS-54 was tracking Danuri at 364,000 km, aimed at azimuth 231°, elevation 58°. The Moon's computed position from Madrid was 231.6°, 58.7°.
+- **Caveat:** an undocumented feed. Parse it defensively and hide the line on any failure.
+
+### Tier 3
+
+| Candidate | Notes |
+|---|---|
+| APOD, new endpoint | `science.nasa.gov/wp-json/wp/v2/apod-basic?date=` needs no key. Fits the calendar day detail. Many images are third-party copyrighted, so always show `copyright` and `credit`. Not localized. |
+| 7Timer ASTRO | Seeing (1 to 8), transparency (1 to 8) and cloud cover (1 to 9) every three hours for 72 hours. Through the Worker, cached per rounded cell. A small hobby service, so hide it on failure. |
+| MET Norway | `complete` returns total, low, medium and high cloud plus fog. CC BY 4.0 including commercial use. The Worker must send an identifying `User-Agent`, honour `Expires` and `If-Modified-Since`, and truncate coordinates to four decimals. The licensing-safe replacement for Open-Meteo if the site becomes commercial. |
+| NASA Image and Video Library | Archive photos for the six Apollo sites, with lit or dark status computed on the device. Show photos in grayscale. |
+| Launch Library 2 | `mission__orbit__name__icontains=lunar` returned 18 upcoming Moon-bound launches. Anonymous use allows 15 requests an hour per IP; through a daily KV cache the Worker makes one call a day. Show date precision (`NET 2027`). |
+| GIBS geostationary infrared | GOES-East, GOES-West and Himawari only, 40 to 50 minutes old. No coverage for most of Europe, Africa and the Middle East. Apply `grayscale(1)`. |
+| Open-Meteo Elevation | A horizon profile from terrain samples, so moonrise can account for mountains. Sends points around the observer. |
+
+## 6. Considered and not recommended
+
+| Candidate | Finding | Reason |
+|---|---|---|
+| Legacy APOD (`api.nasa.gov/planetary/apod`) | NASA catalogue: offline 1 December 2026 | Use the WordPress endpoint instead. |
+| Mars Rover Photos | Removed from NASA's catalogue | Archived. |
+| American Meteor Society API | Keys only for paid members and invited organizations | Not free. |
+| JPL Fireball | Free, no CORS | Rare events; little local value. |
+| Global Meteor Network | No documented JSON API | Use a bundled yearly list (5.4). |
+| Light pollution (lightpollutionmap.info and others) | No documented free keyed API found | Also barely affects Moon viewing. |
+| meteoblue seeing | Free tier exists; seeing package inclusion not confirmed | Verify before use. |
+| Astrospheric | Paid membership | Not free. |
+| EUMETSAT EUMETView | Embedding terms unclear; site policy non-commercial | Would fill the GIBS gap only with confirmed terms. |
+| Nominatim (OpenStreetMap) | Public server discourages periodic app use; one request a second | `request.cf` and the bundled city index cover naming. |
+| BigDataCloud reverse geocoding | Policy forbids server-side calls | Redundant now. |
+| N2YO | Key required; the Worker would send visitor coordinates | On-device passes are better. |
+| USNO API | TLS reset here, 503 from a second network | Unreliable, and duplicates on-device results. |
+| Open Notify | Crew list frozen at mid-2024 | Stale. |
+| visibleplanets.dev | Returned longitude −80.62 for 0.00 | Bug; same engine the app ships. |
+| sunrise-sunset.org, MET Norway Sunrise | Work | Duplicate on-device results. |
+| SatNOGS DB | Unreachable from the research network | Unverified, and other element sources work. |
+| SDO latest Sun image | 200, no CORS | Tangential, and colour imagery. |
+| NASA What's Up | Monthly pages, no feed found | A static link would do. |
+| Artemis tracking | Artemis III is now a crewed Earth-orbit test, targeted for summer 2027 | No lunar trajectory to show. |
+
+## 7. Worker blueprint
+
+```jsonc
+{
+	"name": "lunar-chronos",
+	"main": "worker/index.js",
+	"compatibility_date": "2026-11-28",
+	"assets": { "directory": "./dist", "binding": "ASSETS", "run_worker_first": ["/api/*"] },
+	"kv_namespaces": [{ "binding": "CACHE", "id": "<created with wrangler kv namespace create>" }],
+	"triggers": { "crons": ["15 */2 * * *", "40 3 * * *"] }
+}
+```
+
+| Route | Upstream | Cache | Notes |
+|---|---|---|---|
+| `/api/where` | `request.cf` | None | One per visit without a saved location |
+| `/api/moon?hour=` | Dial-A-Moon JSON | KV, per hour, kept | 0.4 to 0.6 s upstream |
+| `/api/flybys` | JPL CAD | KV, daily cron | Small JSON |
+| `/api/iss` | CelesTrak OMM | KV, two-hour cron | Respect the usage policy |
+| `/api/seeing?cell=` | 7Timer | KV, three hours per 0.5° cell | Optional |
+| `/api/clouds?cell=` | MET Norway | KV, until `Expires` | Only if the site becomes commercial |
+
+Rules:
+
+- Answer `/api/*` with short JSON and `Cache-Control` headers.
+- Return the last cached value with its age when an upstream fails.
+- Never forward the visitor's IP or exact coordinates.
+- The service worker does not intercept `/api/*`, so these calls stay live.
+
+## 8. Implementation notes
+
+- **Text:** third-party strings pass through `cleanLabel()` (`location.js`), which removes emoji and dashes. Prefer numbers the app formats over prose.
+- **Visuals:** new graphics use the existing tokens (lime and olive greys); imagery gets `grayscale(1)`; icons join `graphics.js` at stroke width 1.6.
+- **Time:** prefer Unix times. SWPC `time_tag` values carry no zone and are UTC.
+- **Offline:** cache last good responses with a fetch time; hide sections quietly when data is missing.
+- **Disclosure:** each provider gets a row in Data sources stating what is sent.
+- **Tests:** Node tests per parser with saved fixtures, no live calls.
+
+## 9. Open issues in the current code
+
+1. **Future editions:** frame URLs come from a hand-kept list in `src/imagery.js`. When NASA publishes 2028, add its edition ID, or adopt `/api/moon` (5.3), which removes the list.
+2. **Wikimedia fallback:** repeated requests from one IP get 429. It is already the last resort.
+3. **Model offset:** both distance figures carry the 23 to 28 km offset described in section 3.
+
+## 10. Licensing and attribution
 
 | Source | Terms | Credit |
 |---|---|---|
-| Open-Meteo | CC BY 4.0 data. Free API for non-commercial use under 10,000 calls a day; paid plans otherwise. | Link to open-meteo.com |
-| NOAA SWPC | US government work | NOAA Space Weather Prediction Center |
-| NASA SVS, GIBS, DSN Now, Image and Video Library | NASA media guidelines: factual use with credit, no implied endorsement. Insignia and logotype need permission. Some library images are third-party copyrighted. | Name the specific NASA source |
-| wheretheiss.at | Terms not reviewed. Low volume, cached. | Credit the service |
-| CelesTrak | Usage policy (two hour update cycle, stop on errors) | CelesTrak |
+| Open-Meteo (Forecast, Archive, Marine, Elevation, Geocoding) | CC BY 4.0 data; free API for non-commercial use under 10,000 calls a day | Link to open-meteo.com |
+| NOAA SWPC, NOAA CO-OPS | US government works | Name the NOAA office |
+| NASA SVS, GIBS, DSN Now, Image Library, APOD | NASA media guidelines: factual use with credit, no implied endorsement, insignia and logotype need permission. Many APOD and some library images are third-party copyrighted. | Name the specific source; show APOD `copyright` |
+| NASA JPL (CAD, Horizons) | Public JPL data services | NASA/JPL |
+| MET Norway | CC BY 4.0, commercial use allowed | Per MET Norway's crediting page |
+| 7Timer | Free service; terms not published in detail | Credit 7Timer |
+| CelesTrak, wheretheiss.at, TLE API | CelesTrak usage policy; the others not reviewed in detail | Credit each |
 | Launch Library 2 | Free with rate limits, The Space Devs terms | The Space Devs |
-| BigDataCloud | Fair use policy for the client-side endpoint | Credit the service |
-| MET Norway | CC BY 4.0 | Per MET Norway's crediting page |
-| Astronomy Engine, satellite.js | MIT | Keep license headers in vendored files |
-| USGS Gazetteer of Planetary Nomenclature (if feature names are bundled later) | US government data. Moon centre points are published as ZIP and KMZ. | IAU WGPSN and USGS |
+| Cloudflare `request.cf` | Part of the Workers platform | None needed |
+| Astronomy Engine, satellite.js | MIT | Keep licence headers |
 
-## 9. Sources
+## 11. Sources
 
-- [NASA SVS Dial-A-Moon help](https://svs.gsfc.nasa.gov/help/#dial-a-moon-api), [Moon Phase and Libration 2026](https://svs.gsfc.nasa.gov/5587/), [2027](https://svs.gsfc.nasa.gov/5691/), [SVS API example](https://svs.gsfc.nasa.gov/api/5587)
-- [Open-Meteo terms](https://open-meteo.com/en/terms), [license](https://open-meteo.com/en/license), [pricing](https://open-meteo.com/en/pricing)
-- [MET Norway terms of service](https://docs.api.met.no/doc/TermsOfService), [FAQ](https://docs.api.met.no/doc/FAQ)
-- [SWPC aurora 30 minute forecast](https://www.swpc.noaa.gov/products/aurora-30-minute-forecast), [JSON modifications notice](https://www.spaceweather.gov/news/scn-upcoming-json-modifications-and-changes), [SCN 26-21](https://www.weather.gov/media/notification/pdf_2026/scn26-21_Data_Format_Changes_Impacting_SWPC_Products.pdf)
-- [CelesTrak usage policy](https://celestrak.org/usage-policy.php), [GP data formats](https://celestrak.org/NORAD/documentation/gp-data-formats.php)
-- [satellite.js](https://github.com/shashwatak/satellite-js), [Astronomy Engine](https://github.com/cosinekitty/astronomy)
-- [Earthdata: geostationary imagery every 10 minutes](https://earthdata.nasa.gov/news/blog/view-earth-every-10-minutes-geostationary-imagery)
-- [BigDataCloud fair use policy](https://www.bigdatacloud.com/support/fair-use-policy-for-free-client-side-reverse-geocoding-api)
+- Cloudflare Workers documentation: [request.cf properties](https://developers.cloudflare.com/workers/runtime-apis/request/#incomingrequestcfproperties), [limits](https://developers.cloudflare.com/workers/platform/limits/), [pricing and KV](https://developers.cloudflare.com/workers/platform/pricing/), [Cache API](https://developers.cloudflare.com/workers/runtime-apis/cache/), [static assets routing](https://developers.cloudflare.com/workers/static-assets/routing/worker-script/), [HTML handling](https://developers.cloudflare.com/workers/static-assets/routing/advanced/html-handling/)
+- [NASA API catalogue](https://api.nasa.gov/), [APOD WordPress endpoint](https://science.nasa.gov/wp-json/wp/v2/apod-basic)
+- [NASA SVS Dial-A-Moon](https://svs.gsfc.nasa.gov/help/#dial-a-moon-api), [Moon Phase and Libration 2026](https://svs.gsfc.nasa.gov/5587/), [2027](https://svs.gsfc.nasa.gov/5691/)
+- [JPL Horizons API](https://ssd-api.jpl.nasa.gov/doc/horizons.html), [JPL Close Approach Data API](https://ssd-api.jpl.nasa.gov/doc/cad.html), [JPL Fireball API](https://ssd-api.jpl.nasa.gov/doc/fireball.html)
+- [Open-Meteo terms](https://open-meteo.com/en/terms), [Marine API](https://open-meteo.com/en/docs/marine-weather-api)
+- [NOAA CO-OPS Data API](https://tidesandcurrents.noaa.gov/api/), [metadata API](https://tidesandcurrents.noaa.gov/mdapi/latest/)
+- [SWPC aurora forecast](https://www.swpc.noaa.gov/products/aurora-30-minute-forecast), [SWPC JSON changes](https://www.spaceweather.gov/news/scn-upcoming-json-modifications-and-changes)
+- [MET Norway terms](https://docs.api.met.no/doc/TermsOfService), [FAQ](https://docs.api.met.no/doc/FAQ)
+- [CelesTrak usage policy](https://celestrak.org/usage-policy.php), [satellite.js](https://github.com/shashwatak/satellite-js), [Astronomy Engine](https://github.com/cosinekitty/astronomy)
 - [Launch Library 2](https://thespacedevs.com/llapi)
+- [American Meteor Society API](https://www.amsmeteors.org/members/imo_api/), [Global Meteor Network data notes](https://aquarid.physics.uwo.ca/~pbrown/realtime-data.html)
+- [Nominatim usage policy](https://operations.osmfoundation.org/policies/nominatim/), [BigDataCloud fair use](https://www.bigdatacloud.com/support/fair-use-policy-for-free-client-side-reverse-geocoding-api)
+- [meteoblue free API](https://docs.meteoblue.com/en/weather-apis/free-weather-api/overview), [Astrospheric API](https://www.astrospheric.com/dynamiccontent/api_info.php), [EUMETSAT data policy](https://www-cdn.eumetsat.int/files/2026-01/45173%20-%20Data_Policy.pdf)
+- [Artemis III plans](https://www.nasa.gov/missions/artemis/artemis-iii/nasa-outlines-preliminary-artemis-iii-mission-plans/), [NASA What's Up](https://science.nasa.gov/skywatching/whats-up)
 - [NASA images and media guidelines](https://www.nasa.gov/nasa-brand-center/images-and-media/)
-- [api.nasa.gov authentication and rate limits](https://api.nasa.gov/assets/html/authentication.html)
-- [USNO API documentation](https://aa.usno.navy.mil/data/api)
-- [USGS Gazetteer of Planetary Nomenclature: Moon](https://planetarynames.wr.usgs.gov/Page/MOON/target)
-- [Astrospheric API](https://www.astrospheric.com/dynamiccontent/api_info.php)
-- [Wikimedia API access policy](https://www.mediawiki.org/wiki/Wikimedia_APIs/Access_policy)
