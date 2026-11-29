@@ -12,7 +12,7 @@ const HOUR = 3_600_000;
 const stored = loadLocation();
 const state = {
   date:new Date(), live:true, location:stored || GREENWICH, geoStatus:stored?.source === 'device' ? 'saved' : 'idle',
-  geoError:'', orientation:readPref('orientation','local') === 'north' ? 'north' : 'local', page:'observatory',
+  geoError:'', geoErrorCode:'', orientation:readPref('orientation','local') === 'north' ? 'north' : 'local', page:'observatory',
   snapshot:null, phases:[], frame:null, frameKey:null, fetching:false, frameError:''
 };
 let geoController, imageController, minuteKey, clockZoneKey, ticker, hiddenAt = null, openZoom = null;
@@ -25,7 +25,7 @@ attachHourSwipe(mainStage,stepHour);
 
 function setLocation(location, deviceFix = false) {
   if (!deviceFix) { geoController?.abort(); state.geoStatus = 'manual'; }
-  state.location = location; state.geoError = '';
+  state.location = location; state.geoError = ''; state.geoErrorCode = '';
   saveLocation(location);
   updateLocationLabel();
   updateObservation(true);
@@ -37,7 +37,11 @@ function setLocation(location, deviceFix = false) {
 function updateLocationLabel() {
   const l = state.location;
   const isDevice = l.source === 'device', isReference = l.source === 'reference';
-  const label = isReference ? 'Reference location' : isDevice && state.geoStatus !== 'ready' ? 'Last device fix' : 'Observing from';
+  // A phone shows no tooltips, so the header itself reports a pending or failed request.
+  // A refusal is the visitor's choice and keeps the reference label.
+  const failed = state.geoStatus === 'failed' && state.geoErrorCode !== 'denied';
+  const label = state.geoStatus === 'requesting' ? 'Finding location…' : isReference ? (failed ? 'Location unavailable' : 'Reference location') :
+    isDevice && state.geoStatus !== 'ready' ? 'Last device fix' : 'Observing from';
   byId('location-kind').textContent = label;
   byId('location-name').textContent = l.name;
   const button = document.querySelector('.location-button');
@@ -49,7 +53,7 @@ async function locate(explicit = false) {
   geoController?.abort();
   const controller = new AbortController();
   geoController = controller;
-  state.geoError = ''; state.geoStatus = 'requesting';
+  state.geoError = ''; state.geoErrorCode = ''; state.geoStatus = 'requesting';
   sheets.geoMessage(); updateLocationLabel();
   try {
     const fix = await requestDeviceLocation({ signal:controller.signal });
@@ -58,7 +62,7 @@ async function locate(explicit = false) {
     if (sheets.type === 'location') { if (explicit) sheets.close(); else sheets.location(); }
   } catch (error) {
     if (controller.signal.aborted) return;
-    state.geoStatus = 'failed'; state.geoError = error.message;
+    state.geoStatus = 'failed'; state.geoError = error.message; state.geoErrorCode = error.code || '';
     updateLocationLabel(); sheets.geoMessage();
     if (explicit) announce(error.message);
   }
@@ -184,7 +188,7 @@ const actions = {
   location:() => sheets.location(), device:() => locate(true),
   'clear-location':() => {
     geoController?.abort(); clearLocation(); state.location = GREENWICH;
-    state.geoStatus = 'idle'; state.geoError = ''; updateLocationLabel(); updateObservation(true);
+    state.geoStatus = 'idle'; state.geoError = ''; state.geoErrorCode = ''; updateLocationLabel(); updateObservation(true);
     if (state.page === 'calendar') calendar.open(state.date,GREENWICH,true);
     sheets.location(); announce('Saved location cleared. Showing Greenwich.');
   },

@@ -6,13 +6,34 @@ const SHELL = 'lunar-chronos.shell.' + VERSION;
 const MEDIA = 'lunar-chronos.media.v1';
 const BASE = new URL('./', self.location.href);
 const urlFor = file => new URL(file,BASE).href;
-const CORE = new Set(CORE_FILES.map(urlFor));
+// The page is stored under the directory URL. Static hosts, including Cloudflare
+// Workers, answer /index.html with a redirect to /, and a redirected response
+// can never answer a page load.
+const shellURL = file => file === 'index.html' ? BASE.href : urlFor(file);
+const CORE = new Set(CORE_FILES.map(shellURL));
+
+// Rebuild a response that followed a redirect as a plain response with the same body.
+async function plain(response) {
+  if (!response.redirected) return response;
+  const headers = new Headers(response.headers);
+  headers.delete('content-encoding');
+  headers.delete('content-length');
+  return new Response(await response.blob(),{ status:response.status, statusText:response.statusText, headers });
+}
 
 self.addEventListener('install',event => {
   event.waitUntil((async () => {
     const cache = await caches.open(SHELL);
     // Keep a release together. An interrupted upgrade leaves the previous shell usable.
-    await cache.addAll(CORE_FILES.map(name => new Request(urlFor(name),{ cache:'reload' })));
+    await Promise.all(CORE_FILES.map(async file => {
+      const url = shellURL(file);
+      const response = await fetch(new Request(url,{ cache:'reload' }));
+      if (!response.ok) throw new Error('Could not store ' + file);
+      await cache.put(url,await plain(response));
+    }));
+    // Take over from an older worker at once. Earlier releases stored a
+    // redirected page and left the site unable to open.
+    await self.skipWaiting();
   })());
 });
 self.addEventListener('activate',event => {
@@ -22,6 +43,20 @@ self.addEventListener('activate',event => {
     await self.clients.claim();
   })());
 });
+
+// Online, the page and its code always come from the host, so a release can
+// never be stuck behind a stored copy. The stored release is the offline fallback.
+async function shell(request,url,relative) {
+  try {
+    return await fetch(request);
+  } catch (error) {
+    const cache = await caches.open(SHELL);
+    const page = request.mode === 'navigate' && (relative === '' || relative === 'index.html');
+    const copy = await cache.match(page ? BASE.href : url.href);
+    if (copy) return plain(copy);
+    throw error;
+  }
+}
 
 function partialResponse(response, range, size) {
   const match = /^bytes=(\d*)-(\d*)$/.exec(range);
@@ -73,14 +108,11 @@ self.addEventListener('fetch',event => {
   const request = event.request;
   if (request.method !== 'GET') return;
   const url = new URL(request.url);
-  if (url.origin !== BASE.origin || !url.pathname.startsWith(BASE.pathname) || url.search) return;
+  if (url.origin !== BASE.origin || !url.pathname.startsWith(BASE.pathname)) return;
   const relative = url.pathname.slice(BASE.pathname.length);
-  if (relative === '' || CORE.has(url.href)) {
-    event.respondWith((async () => {
-      const key = relative === '' ? urlFor('index.html') : url.href;
-      return await (await caches.open(SHELL)).match(key) || fetch(request);
-    })());
-  } else if (relative.startsWith('assets/moon/') && /\.(webp|mp4)$/.test(relative)) {
+  if (request.mode === 'navigate' || (!url.search && CORE.has(url.href))) {
+    event.respondWith(shell(request,url,relative));
+  } else if (!url.search && relative.startsWith('assets/moon/') && /\.(webp|mp4)$/.test(relative)) {
     event.respondWith(media(request,relative));
   }
 });

@@ -10,7 +10,9 @@ const SOURCE = 'NASA Scientific Visualization Studio';
 const CACHE_KEY = 'lunar-chronos:nasa-frame:v1';
 const HOUR = 3_600_000;
 
-// NASA's annual editions. The API also resolves years published after this list.
+// NASA's annual editions. Browsers cannot read NASA's Dial-A-Moon JSON from another
+// site (its CORS header names a single unrelated origin), so frame addresses are built
+// from this list. Add each new year's edition when NASA publishes it.
 const editions = {
   2011: 3810, 2012: 3894, 2013: 4000, 2014: 4118, 2015: 4236,
   2016: 4404, 2017: 4537, 2018: 4604, 2019: 4442, 2020: 4768,
@@ -118,19 +120,6 @@ async function within(parent, milliseconds, operation) {
   }
 }
 
-async function readDialAMoon(time, signal) {
-  const stamp = time.toISOString().slice(0, 16);
-  const response = await fetch(NASA + '/api/dialamoon/' + stamp, { signal, credentials: 'omit' });
-  if (!response.ok) throw new Error('The NASA record is unavailable.');
-  const data = await response.json();
-  // Do not substitute a clamped archive date for the requested year or hour.
-  if (typeof data.time !== 'string' || data.time.slice(0, 16) !== stamp) return null;
-  const url = new URL(data.image.url, NASA);
-  if (!['http:', 'https:'].includes(url.protocol) || url.hostname !== 'svs.gsfc.nasa.gov') return null;
-  url.protocol = 'https:';
-  return { url: url.href, values: [data.phase, data.age, data.distance] };
-}
-
 function directImage(time, id = editions[time.getUTCFullYear()], frame = numberInYear(time)) {
   if (!id) return null;
   const group = String(Math.floor(id / 100) * 100).padStart(6, '0');
@@ -226,20 +215,17 @@ function extractVideo({ url, seconds, duration, type, centerY = 0.5 }, signal) {
 }
 
 async function fromNASA(time, signal) {
-  let info = null;
-  try { info = await within(signal, 3500, inner => readDialAMoon(time, inner)); }
-  catch { aborted(signal); }
+  aborted(signal);
   const local = bundled(time);
-  if (local && !info) return local;
-  const candidates = [...new Set([info?.url, directImage(time)].filter(Boolean))];
-  for (const src of candidates) {
+  if (local) return local;
+  const src = directImage(time);
+  if (src) {
     try {
-      // Image display can succeed when cross-origin JSON or bitmap access fails.
+      // Image display works without CORS, unlike reading NASA's JSON or bitmap data.
       await within(signal, 4500, inner => testImage(src, inner));
-      return nasaFrame(time,src,'hourly',info?.values);
+      return nasaFrame(time,src,'hourly');
     } catch { aborted(signal); }
   }
-  if (local) return local;
   throw new Error('NASA could not deliver this frame.');
 }
 
@@ -338,19 +324,12 @@ export function imageTimeKey(date, illumination) {
 async function eclipseFrame(time, signal) {
   if (eclipseCache.has(+time)) return eclipseCache.get(+time);
   if (typeof navigator !== 'undefined' && navigator.onLine === false) throw new Error('Offline');
-  let info;
-  try { info = await within(signal,2300,inner => readDialAMoon(time,inner)); }
-  catch { aborted(signal); }
+  aborted(signal);
   const series = eclipseEdition(time);
-  let src = info?.url;
-  if (src && nasaFrame(time,src,'minute').sourceUrl === NASA + '/' + editions[time.getUTCFullYear()] + '/') src = null;
-  if (!src && series) {
-    const n = series.number + 6 * Math.round((+time-series.anchor)/60000);
-    src = directImage(time,series.id,n);
-  }
-  if (!src) throw new Error('No minute frame');
+  if (!series) throw new Error('No minute frame');
+  const src = directImage(time,series.id,series.number + 6 * Math.round((+time-series.anchor)/60000));
   await within(signal,3300,inner => testImage(src,inner));
-  const frame = nasaFrame(time,src,'minute',info?.values);
+  const frame = nasaFrame(time,src,'minute');
   if (eclipseCache.size >= 8) eclipseCache.delete(eclipseCache.keys().next().value);
   eclipseCache.set(+time,frame);
   return frame;

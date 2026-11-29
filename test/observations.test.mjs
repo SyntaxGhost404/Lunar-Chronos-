@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { daySky, localDateKey, localInstant, lunarSnapshot, monthPhases, nextPhases } from '../dist/src/astronomy.js';
-import { locationFromCoordinates, offlineCities } from '../dist/src/location.js';
+import { locationFromCoordinates, nearbyCity, offlineCities, requestDeviceLocation } from '../dist/src/location.js';
 import { getPreviewFrame, imageTimeKey, loadMoonFrame } from '../dist/src/imagery.js';
 
 test('civil days and lunar events remain in the observing zone across clock changes', () => {
@@ -57,6 +57,34 @@ test('initial frames distinguish matching UTC hours and illustrative phase refer
   assert.equal(reference.kind,'reference'); assert.notEqual(reference.time.getUTCFullYear(),2010);
   assert.equal(imageTimeKey(now,75),imageTimeKey(new Date('2026-11-28T20:00:01Z'),75));
   assert.notEqual(imageTimeKey(new Date('2026-03-03T11:33Z'),99.99),imageTimeKey(new Date('2026-03-03T11:34Z'),99.99));
+});
+
+test('a slow precise fix falls back to a network position, and a refusal is final', async () => {
+  const calls = [];
+  const device = outcomes => ({ geolocation: { getCurrentPosition(ok, fail, options) {
+    calls.push(options);
+    const next = outcomes.shift();
+    setTimeout(() => next.code ? fail({ code: next.code }) : ok({ coords: next, timestamp: 1 }), 0);
+  } } });
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const use = value => Object.defineProperty(globalThis, 'navigator', { value, configurable: true });
+  try {
+    use(device([{ code: 3 }, { latitude: 23.72, longitude: 90.41, accuracy: 900, altitude: null }]));
+    const fix = await requestDeviceLocation();
+    assert.equal(fix.name, 'Near Dhaka');
+    assert.equal(fix.timeZone, 'Asia/Dhaka');
+    assert.deepEqual(calls.map(options => options.enableHighAccuracy), [true, false]);
+    calls.length = 0;
+    use(device([{ code: 1 }]));
+    await assert.rejects(requestDeviceLocation(), { code: 'denied' });
+    assert.equal(calls.length, 1);
+  } finally {
+    if (original) Object.defineProperty(globalThis, 'navigator', original);
+    else delete globalThis.navigator;
+  }
+  assert.equal(nearbyCity(51.48, -0.0015), 'Greenwich');
+  assert.equal(nearbyCity(35.68, 139.77), 'Tokyo');
+  assert.equal(nearbyCity(0, -30), null);
 });
 
 test('a cancelled request cannot publish an image after time navigation', async () => {

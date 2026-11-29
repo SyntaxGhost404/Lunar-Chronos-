@@ -38,7 +38,7 @@ Effort: S is up to a day, M is one to three days, L is longer. Two no-network im
 
 ### 2.1 Architecture
 
-- Static, dependency-free ES modules. No framework, bundler or package dependencies. `scripts/build.mjs` copies `public/`, `src/` and `index.html` into `dist/` and writes a fingerprinted service worker. Hosting is static (`.openai/hosting.json` points at `dist`).
+- Static, dependency-free ES modules. No framework, bundler or package dependencies. `scripts/build.mjs` copies `public/`, `src/` and `index.html` into `dist/` and writes a fingerprinted service worker. Hosting is static: Cloudflare Workers static assets serve `dist` (`wrangler.jsonc`).
 - All six tests pass (`npm test`).
 
 | Module | Role |
@@ -348,6 +348,8 @@ Use it behind a small caching proxy only if the Open-Meteo free tier's non-comme
 - **Weight.** Load satellite.js on demand. Fetch OVATION only when gated.
 
 ## 7. Issues found in the current code
+
+Items 1, 3 and 4 were fixed on 29 November 2026, together with a service worker defect found afterwards: it cached the redirected `/index.html` response and then served it to page loads, which browsers reject, so the site stopped opening after the first visit.
 
 1. **Dial-A-Moon JSON is blocked** (`imagery.js:121`). Every hour change sends a request that fails CORS, and Chromium logs an error. The comment at `imagery.js:13` assumes the API will resolve years after the list, but the browser cannot read it. When NASA publishes the 2028 edition, 2028 dates will fall back to phase references until its ID is added to `editions` (`imagery.js:14`). Today the API still clamps 2028 requests to the last 2027 frame. Options: add the ID when it appears in the Moon Phase gallery; drop or gate the JSON call; ask SVS (contact through svs.gsfc.nasa.gov/help) to allow the production origin.
 2. **The Wikimedia fallback is fragile** (`imagery.js:165`): repeated requests from one IP get 429. It is already the last resort, so keep it that way.

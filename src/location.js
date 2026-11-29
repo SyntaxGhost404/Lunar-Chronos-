@@ -114,7 +114,52 @@ const deviceErrors = {
 
 const aborted = () => new DOMException('Location request canceled.', 'AbortError');
 
-/** A fresh, high accuracy fix with no geocoding request containing the coordinates. */
+// A precise fix first. A phone indoors can take longer than that to reach GPS,
+// so a network position follows, which is accurate enough for the Moon's place.
+// Recent positions are accepted: the sky does not change over a short walk.
+const attempts = [
+  { enableHighAccuracy: true, maximumAge: 120000, timeout: 15000 },
+  { enableHighAccuracy: false, maximumAge: 600000, timeout: 10000 },
+];
+
+function currentPosition(geo, options, signal) {
+  return new Promise((resolve, reject) => {
+    function finish(callback, value) {
+      signal?.removeEventListener('abort', onAbort);
+      callback(value);
+    }
+    const onAbort = () => finish(reject, aborted());
+    signal?.addEventListener('abort', onAbort, { once: true });
+    try {
+      geo.getCurrentPosition(
+        fix => finish(resolve, fix),
+        error => finish(reject, problem(...(deviceErrors[error.code] || deviceErrors[2]))),
+        options,
+      );
+    } catch (error) {
+      finish(reject, problem(...(error.name === 'SecurityError' ? deviceErrors[1] : deviceErrors[2])));
+    }
+  });
+}
+
+function kilometres(lat1, lon1, lat2, lon2) {
+  const rad = Math.PI / 180;
+  const a = Math.sin((lat2 - lat1) * rad / 2) ** 2 +
+    Math.cos(lat1 * rad) * Math.cos(lat2 * rad) * Math.sin((lon2 - lon1) * rad / 2) ** 2;
+  return 12742 * Math.asin(Math.min(1, Math.sqrt(a)));
+}
+
+/** The closest bundled city within 25 km, found on the device. */
+export function nearbyCity(lat, lon) {
+  let best = null;
+  for (const row of cityRows) {
+    const distance = kilometres(lat, lon, row[5], row[6]);
+    if (distance <= 25 && (!best || distance < best.distance)) best = { name: row[1], distance };
+  }
+  return best?.name || null;
+}
+
+/** A device fix, named from the bundled city index. No coordinates leave the device. */
 export async function requestDeviceLocation({ signal } = {}) {
   if (signal?.aborted) throw aborted();
   if (globalThis.isSecureContext === false) {
@@ -126,29 +171,23 @@ export async function requestDeviceLocation({ signal } = {}) {
   if (policy?.allowsFeature && !policy.allowsFeature('geolocation')) {
     throw problem('policy', 'This view blocks device location. Open the app in its own tab or choose a location.');
   }
-  const position = await new Promise((resolve, reject) => {
-    function finish(callback, value) {
-      signal?.removeEventListener('abort', onAbort);
-      callback(value);
-    }
-    const onAbort = () => finish(reject, aborted());
-    signal?.addEventListener('abort', onAbort, { once: true });
+  let position;
+  for (const [index, options] of attempts.entries()) {
     try {
-      geo.getCurrentPosition(
-        fix => finish(resolve, fix),
-        error => finish(reject, problem(...(deviceErrors[error.code] || deviceErrors[2]))),
-        { enableHighAccuracy: true, maximumAge: 0, timeout: 12000 },
-      );
+      position = await currentPosition(geo, options, signal);
+      break;
     } catch (error) {
-      finish(reject, problem(...(error.name === 'SecurityError' ? deviceErrors[1] : deviceErrors[2])));
+      // A refusal or cancellation is final. Only a slow or missing fix gets a second try.
+      if (error.name === 'AbortError' || error.code === 'denied' || index === attempts.length - 1) throw error;
     }
-  });
+  }
   const { latitude: lat, longitude: lon, accuracy, altitude } = position?.coords || {};
   if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) {
     throw problem(...deviceErrors[2]);
   }
+  const city = nearbyCity(lat, lon);
   return {
-    name: 'Device location', country: '', region: '', lat, lon,
+    name: city ? 'Near ' + city : 'Device location', country: '', region: '', lat, lon,
     timeZone: geographicZone(lat, lon),
     source: 'device', accuracy: Number.isFinite(accuracy) && accuracy >= 0 ? accuracy : null,
     elevation: optionalNumber(altitude), measuredAt: optionalNumber(position.timestamp),
